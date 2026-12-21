@@ -1,0 +1,12 @@
+spring:
+  jpa:
+    show-sql: false
+
+tomatolive:
+  eval:
+    actors-enabled: ${EVAL_ACTORS_ENABLED:true}
+
+logging:
+  level:
+    com.tomatolive: INFO
+    org.springframework.security: WARN

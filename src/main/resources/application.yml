@@ -1,0 +1,88 @@
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: tomato-live-backend
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/tomatolive}
+    username: ${DATABASE_USERNAME:postgres}
+    password: ${DATABASE_PASSWORD:postgres}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:30}
+      minimum-idle: ${DB_POOL_MIN_IDLE:5}
+      connection-timeout: 10000
+      idle-timeout: 300000
+      max-lifetime: 1200000
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 25
+        order_inserts: true
+        order_updates: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 3000ms
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /docs
+    operationsSorter: method
+    tagsSorter: alpha
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+
+tomatolive:
+  security:
+    jwt-secret: ${JWT_SECRET:tomato-live-local-dev-secret-key-at-least-32-bytes-long-2026}
+    jwt-expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+  payment:
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:whsec_aiopen_r2_test}
+    webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}
+  eval:
+    actors-enabled: ${EVAL_ACTORS_ENABLED:false}
+  dispatch:
+    offer-ttl-seconds: ${DISPATCH_OFFER_TTL_SECONDS:30}
+    search-radius-km: ${DISPATCH_SEARCH_RADIUS_KM:10.0}
+    rider-offline-threshold-seconds: ${RIDER_OFFLINE_THRESHOLD_SECONDS:60}
+    stream-key: tomatolive:dispatch:orders
+    consumer-group: dispatch-workers
+    dlq-stream-key: tomatolive:dispatch:dlq
+    max-retries: 5
+    worker-enabled: ${DISPATCH_WORKER_ENABLED:true}
+    batch-compatible-max-distance-km: 2.0
+    surge-demand-ratio-threshold: ${SURGE_DEMAND_RATIO_THRESHOLD:1.5}
+  tracking:
+    avg-speed-kmh: ${TRACKING_AVG_SPEED_KMH:25.0}
+    sse-timeout-ms: 1800000
+  ai:
+    provider: ${AI_PROVIDER:openai}
+    api-key: ${AI_API_KEY:}
+    model: ${AI_MODEL:gpt-4o-mini}
+    base-url: ${AI_BASE_URL:https://api.openai.com/v1}
+    timeout-ms: 8000
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
