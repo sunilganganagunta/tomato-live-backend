@@ -23,6 +23,15 @@ tomatolive:
   eval:
     actors-enabled: ${EVAL_ACTORS_ENABLED:false}
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized
+
 logging:
   level:
     root: INFO

@@ -170,6 +170,27 @@ java scripts/LoadSimulator.java --base-url http://localhost:8080 --orders 200 --
 java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress
 ```
 
+### Verified Load & Stress-Test Results (Real PostgreSQL 16/PostGIS + Redis 7.4)
+
+| Scenario | Created / READY | Assigned / Delivered | Pending / Expired / DLQ | Avg / P95 / Max Latency | Duplicate Assignments | Capacity Violations |
+|---|---:|---:|---:|---:|---:|---:|
+| **100 orders / 100 riders** | 100 / 100 | 100 / 100 | 0 / 0 / 0 | 14.69 s / 21.60 s / 22.04 s | **0** | **0** |
+| **200 orders / 100 riders** | 200 / 200 | 200 / 200 | 0 / 0 / 0 | 6.06 s / 10.88 s / 11.56 s | **0** | **0** |
+| **300 orders / 100 riders** | 300 / 300 | 300 / 300 | 0 / 0 / 0 | 5.29 s / 8.48 s / 9.13 s | **0** | **0** |
+
+See [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md) for full details (including simultaneous accept races, duplicate Redis events, 30s expiry reassignment, worker restart, and Redis pause/unpause recovery).
+
+### Documentation & Screenshots Index
+
+- [Architecture Guide](docs/ARCHITECTURE.md) | [API Documentation](docs/API_DOCUMENTATION.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
+- [Dispatch Algorithm](docs/DISPATCH_ALGORITHM.md) | [Deployment Guide](docs/DEPLOYMENT_GUIDE.md) | [Testing Report](docs/TESTING_REPORT.md)
+- [Evaluation Checklist](docs/EVALUATION_CHECKLIST.md) | [Walkthrough](docs/WALKTHROUGH.md) | [Presentation (12 Slides)](docs/PRESENTATION.md)
+- [Interview Q&A (60+)](docs/INTERVIEW_QUESTIONS.md) | [Demo Script](docs/DEMO_SCRIPT.md) | [Submission Materials](docs/SUBMISSION_MATERIALS.md)
+
+![Swagger UI](docs/screenshots/02_swagger_docs.png)
+![Actuator Health](docs/screenshots/03_health_endpoint.png)
+![Stress Test Results](docs/screenshots/12_stress_test_results.png)
+
 ### Deployment to Managed Cloud Hosting (Railway / Render / Fly.io)
 
 1. Provision **PostgreSQL 16 with PostGIS** (`CREATE EXTENSION IF NOT EXISTS postgis;`) and **Redis 7** (enable `REDIS_SSL=true` if your provider requires TLS).
