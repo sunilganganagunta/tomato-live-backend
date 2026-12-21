@@ -85,8 +85,11 @@ public class DispatchEngineService {
 
         // Idempotency & lifecycle guards
         if (order.getStatus() != OrderStatus.READY) {
-            if (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.DELIVERED) {
+            if (order.getStatus() == OrderStatus.CANCELLED) {
                 job.setStatus(DispatchJobStatus.CANCELLED);
+                dispatchJobRepository.save(job);
+            } else if (order.getStatus() == OrderStatus.DELIVERED || order.getStatus() == OrderStatus.PICKED_UP) {
+                job.setStatus(DispatchJobStatus.ASSIGNED);
                 dispatchJobRepository.save(job);
             }
             return;
@@ -134,6 +137,13 @@ public class DispatchEngineService {
         Map<UUID, RiderEntity> ridersById = riderRepository.findAllById(candidateIds).stream()
                 .collect(Collectors.toMap(RiderEntity::getId, Function.identity()));
 
+        // Count active PENDING offers per candidate rider so offers fan out across all idle riders
+        // instead of flooding a single nearest rider beyond their remaining capacity
+        Map<UUID, Long> pendingCountsByRider = new HashMap<>();
+        for (Object[] row : riderOfferRepository.countActivePendingOffersByRider(candidateIds, now)) {
+            pendingCountsByRider.put((UUID) row[0], ((Number) row[1]).longValue());
+        }
+
         // Compute surge demand-to-rider ratio (Bonus 2)
         long activeDemand = orderRepository.countByStatusIn(List.of(OrderStatus.READY, OrderStatus.ACCEPTED));
         long availableRiders = Math.max(1L, riderRepository.countAvailableOnlineRiders(offlineCutoff));
@@ -146,7 +156,8 @@ public class DispatchEngineService {
             if (rider == null) {
                 continue;
             }
-            if (!isRiderEligible(rider, offlineCutoff)) {
+            long pendingOffers = pendingCountsByRider.getOrDefault(rider.getId(), 0L);
+            if (!isRiderEligible(rider, offlineCutoff, pendingOffers)) {
                 continue;
             }
             // Bonus 1: if rider already has an active order, verify batch compatibility
@@ -154,7 +165,7 @@ public class DispatchEngineService {
                 continue;
             }
 
-            double score = computeAssignmentScore(candidate.distanceKm(), rider, surgeActive);
+            double score = computeAssignmentScore(candidate.distanceKm(), rider, pendingOffers, surgeActive);
             if (best == null || score < best.score()) {
                 best = new ScoredCandidate(rider, candidate.distanceKm(), score);
             }
@@ -191,14 +202,14 @@ public class DispatchEngineService {
                 offer.getId(), orderId, best.rider().getId(), best.distanceKm(), surgeActive);
     }
 
-    private boolean isRiderEligible(RiderEntity rider, Instant offlineCutoff) {
+    private boolean isRiderEligible(RiderEntity rider, Instant offlineCutoff, long pendingOffers) {
         if (!rider.isOnline()) {
             return false;
         }
         if (rider.getLastSeenAt() == null || rider.getLastSeenAt().isBefore(offlineCutoff)) {
             return false;
         }
-        return rider.getActiveOrderCount() < rider.getCapacity();
+        return (rider.getActiveOrderCount() + pendingOffers) < rider.getCapacity();
     }
 
     /**
@@ -237,26 +248,26 @@ public class DispatchEngineService {
 
     /**
      * Bonus 2: Surge-aware transparent scoring. Lower score = better candidate.
-     * Normal mode ranks purely by distance; under surge, lightly penalizes already-loaded riders
-     * while still allowing compatible batching.
+     * Normal mode ranks by distance and strongly prefers idle riders with 0 pending offers;
+     * under surge, lightly penalizes already-loaded riders while still allowing compatible batching.
      */
-    private double computeAssignmentScore(double distanceKm, RiderEntity rider, boolean surgeActive) {
+    private double computeAssignmentScore(double distanceKm, RiderEntity rider, long pendingOffers, boolean surgeActive) {
+        double pendingPenalty = pendingOffers * 5.0;
         if (!surgeActive) {
-            return distanceKm + (rider.getActiveOrderCount() * 0.5);
+            return distanceKm + pendingPenalty + (rider.getActiveOrderCount() * 0.5);
         }
-        return distanceKm + (rider.getActiveOrderCount() * 0.25);
+        return distanceKm + pendingPenalty + (rider.getActiveOrderCount() * 0.25);
     }
 
     private void markExhaustedForRetry(DispatchJobEntity job, Instant now, String reason) {
         int nextAttempt = job.getAttemptCount() + 1;
         job.setAttemptCount(nextAttempt);
         job.setLastError(reason);
-        if (nextAttempt >= properties.getDispatch().getMaxRetries() * 3) {
-            job.setStatus(DispatchJobStatus.EXHAUSTED);
-            job.setNextRetryAt(now.plusSeconds(15));
+        job.setStatus(DispatchJobStatus.EXHAUSTED);
+        if (nextAttempt >= properties.getDispatch().getMaxRetries() * 4) {
+            job.setNextRetryAt(now.plusSeconds(5));
         } else {
-            job.setStatus(DispatchJobStatus.EXHAUSTED);
-            job.setNextRetryAt(now.plusSeconds(3));
+            job.setNextRetryAt(now.plusSeconds(1));
         }
         dispatchJobRepository.save(job);
     }

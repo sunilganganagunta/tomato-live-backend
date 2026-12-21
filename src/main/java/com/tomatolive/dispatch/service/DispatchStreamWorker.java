@@ -83,7 +83,7 @@ public class DispatchStreamWorker {
         }
     }
 
-    @Scheduled(fixedDelay = 150)
+    @Scheduled(fixedDelay = 50)
     public void pollStream() {
         if (!properties.getDispatch().isWorkerEnabled()) {
             return;
@@ -100,7 +100,7 @@ public class DispatchStreamWorker {
             @SuppressWarnings("unchecked")
             List<MapRecord<String, Object, Object>> messages = redisTemplate.opsForStream().read(
                     Consumer.from(group, consumerName),
-                    StreamReadOptions.empty().count(20).block(Duration.ofMillis(50)),
+                    StreamReadOptions.empty().count(50).block(Duration.ofMillis(25)),
                     StreamOffset.create(streamKey, ReadOffset.lastConsumed())
             );
             if (messages == null || messages.isEmpty()) {
@@ -118,7 +118,7 @@ public class DispatchStreamWorker {
     /**
      * Recovers pending messages from crashed workers AND retries QUEUED / EXHAUSTED DB outbox jobs.
      */
-    @Scheduled(fixedDelay = 3000)
+    @Scheduled(fixedDelay = 1000)
     @Transactional
     public void recoverAndRetryJobs() {
         if (!properties.getDispatch().isWorkerEnabled()) {
@@ -133,7 +133,7 @@ public class DispatchStreamWorker {
         List<DispatchJobEntity> dueJobs = dispatchJobRepository.findDueRetryJobsForUpdate(
                 List.of(DispatchJobStatus.QUEUED, DispatchJobStatus.EXHAUSTED),
                 now,
-                PageRequest.of(0, 30)
+                PageRequest.of(0, 100)
         );
         for (DispatchJobEntity job : dueJobs) {
             // Skip jobs created < 1 second ago if they are QUEUED (let primary stream consumer handle first)
@@ -141,7 +141,7 @@ public class DispatchStreamWorker {
                     job.getUpdatedAt().isAfter(now.minusSeconds(2))) {
                 continue;
             }
-            if (job.getAttemptCount() >= properties.getDispatch().getMaxRetries() * 4) {
+            if (job.getAttemptCount() >= properties.getDispatch().getMaxRetries() * 12) {
                 job.setStatus(DispatchJobStatus.DEAD_LETTER);
                 dispatchJobRepository.save(job);
                 queuePublisher.publishDeadLetter(job.getOrderId(), "Max retry budget exceeded");

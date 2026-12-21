@@ -170,6 +170,29 @@ java scripts/LoadSimulator.java --base-url http://localhost:8080 --orders 200 --
 java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress
 ```
 
+### Deployment to Managed Cloud Hosting (Railway / Render / Fly.io)
+
+1. Provision **PostgreSQL 16 with PostGIS** (`CREATE EXTENSION IF NOT EXISTS postgis;`) and **Redis 7** (enable `REDIS_SSL=true` if your provider requires TLS).
+2. Deploy the container directly from [Dockerfile](Dockerfile) (`PORT` is automatically bound via `-Dserver.port=${PORT:-8080}`). Both the HTTP/SSE API and background workers (`DispatchStreamWorker`, `OfferTimeoutWorker`, `RiderOfflineSweepJob`) run in the same container when `DISPATCH_WORKER_ENABLED=true`.
+3. Configure these environment variables in your hosting dashboard (never commit `.env` or secrets):
+   - `SPRING_PROFILES_ACTIVE=production`
+   - `DATABASE_URL=jdbc:postgresql://<HOST>:<PORT>/<DB>?sslmode=require`
+   - `DATABASE_USERNAME=<USER>`
+   - `DATABASE_PASSWORD=<PASSWORD>`
+   - `REDIS_HOST=<HOST>`
+   - `REDIS_PORT=<PORT>`
+   - `REDIS_PASSWORD=<PASSWORD>`
+   - `REDIS_SSL=true` (or `false` if non-TLS internal network)
+   - `JWT_SECRET=<64-char-hex-secret>`
+   - `PAYMENT_WEBHOOK_SECRET=<whsec_generated_secret>`
+   - `EVAL_ACTORS_ENABLED=false` (set `true` only during automated evaluation)
+   - `DISPATCH_WORKER_ENABLED=true`
+   - `AI_API_KEY=<optional-llm-key>` (when unset, AI support uses `deterministic_grounded` mode with `llm_used=false`)
+4. Verify after deployment:
+   - `GET /actuator/health` returns `{"status":"UP", ...}`
+   - `GET /docs` renders Swagger UI
+   - `GET /api/orders/{id}/track` streams `text/event-stream` without proxy buffering
+
 ---
 
 ## 11. Example Curl Flows

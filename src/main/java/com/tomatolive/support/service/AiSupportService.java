@@ -73,7 +73,8 @@ public class AiSupportService {
         groundedContext.put("delay_classification", delay);
 
         String orderStatus = String.valueOf(status.get("status"));
-        Integer etaMinutes = eta.get("eta_minutes") instanceof Number n ? n.intValue() : null;
+        Integer etaMinutes = (!"DELIVERED".equals(orderStatus) && !"CANCELLED".equals(orderStatus)
+                && eta.get("eta_minutes") instanceof Number n) ? n.intValue() : null;
 
         String apiKey = properties.getAi().getApiKey();
         if (apiKey != null && !apiKey.isBlank()) {
@@ -81,8 +82,8 @@ public class AiSupportService {
                 String llmAnswer = callLlmWithGroundedTools(orderId, request.question(), caller, groundedContext, toolsCalled);
                 if (llmAnswer != null && !llmAnswer.isBlank()) {
                     return new SupportAskResponse(
-                            orderId, llmAnswer, "llm_tool_grounded", toolsCalled,
-                            orderStatus, etaMinutes, delay, groundedContext);
+                            orderId, llmAnswer, "llm_tool_grounded", true, properties.getAi().getModel(),
+                            toolsCalled, orderStatus, etaMinutes, delay, groundedContext);
                 }
             } catch (Exception ex) {
                 log.warn("LLM provider unavailable, using deterministic grounded fallback: {}", ex.getMessage());
@@ -93,8 +94,8 @@ public class AiSupportService {
                 request.question(), orderStatus, details, location, eta, delay);
 
         return new SupportAskResponse(
-                orderId, deterministicAnswer, "deterministic_grounded", toolsCalled,
-                orderStatus, etaMinutes, delay, groundedContext);
+                orderId, deterministicAnswer, "deterministic_grounded", false, "deterministic-rule-engine",
+                toolsCalled, orderStatus, etaMinutes, delay, groundedContext);
     }
 
     private UUID resolveOrderId(UUID requestedOrderId, AuthenticatedUser caller) {

@@ -25,7 +25,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import com.tomatolive.config.ProductionSecurityValidator;
+import com.tomatolive.config.TomatoLiveProperties;
+import org.springframework.mock.env.MockEnvironment;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class BonusAndContractVerificationTest extends BaseIntegrationTest {
 
@@ -61,6 +65,30 @@ class BonusAndContractVerificationTest extends BaseIntegrationTest {
 
         ResponseEntity<JsonNode> health = restTemplate.getForEntity("/actuator/health", JsonNode.class);
         assertThat(health.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void productionSecurityValidatorRejectsPlaceholderSecretsAndAllowsGeneratedOnes() {
+        MockEnvironment prodEnv = new MockEnvironment().withProperty("dummy", "1");
+        prodEnv.setActiveProfiles("production");
+
+        TomatoLiveProperties props = new TomatoLiveProperties();
+        props.getSecurity().setJwtSecret("tomato-live-local-dev-secret-key-at-least-32-bytes-long-2026");
+        props.getPayment().setWebhookSecret("whsec_aiopen_r2_test");
+        props.getEval().setActorsEnabled(false);
+
+        ProductionSecurityValidator validator = new ProductionSecurityValidator(prodEnv, props);
+        assertThatThrownBy(validator::validateProductionSecrets)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("JWT_SECRET");
+
+        props.getSecurity().setJwtSecret("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90");
+        assertThatThrownBy(validator::validateProductionSecrets)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("PAYMENT_WEBHOOK_SECRET");
+
+        props.getPayment().setWebhookSecret("whsec_9f8e7d6c5b4a392817263544556677889900aabbccddeeff");
+        validator.validateProductionSecrets();
     }
 
     @Test

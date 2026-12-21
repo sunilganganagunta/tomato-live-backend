@@ -28,6 +28,8 @@ public final class SupportDtos {
             @JsonProperty("order_id") UUID orderId,
             String answer,
             String source,
+            @JsonProperty("llm_used") boolean llmUsed,
+            @JsonProperty("model_used") String modelUsed,
             @JsonProperty("tools_called") List<String> toolsCalled,
             @JsonProperty("order_status") String orderStatus,
             @JsonProperty("eta_minutes") Integer etaMinutes,

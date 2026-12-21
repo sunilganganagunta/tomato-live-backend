@@ -125,6 +125,8 @@ class TrackingAndSupportIntegrationTest extends BaseIntegrationTest {
                         authHeaders(custToken)), JsonNode.class);
         assertThat(aiResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(aiResp.getBody().get("order_status").asText()).isEqualTo("PICKED_UP");
+        assertThat(aiResp.getBody().get("source").asText()).isEqualTo("deterministic_grounded");
+        assertThat(aiResp.getBody().get("llm_used").asBoolean()).isFalse();
         assertThat(aiResp.getBody().get("tools_called").size()).isGreaterThanOrEqualTo(5);
         assertThat(aiResp.getBody().get("answer").asText()).contains("PICKED_UP");
 

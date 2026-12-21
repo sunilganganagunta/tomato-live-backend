@@ -48,4 +48,13 @@ public interface RiderOfferRepository extends JpaRepository<RiderOfferEntity, UU
                AND o.riderId = :riderId
             """)
     List<RiderOfferEntity> findPendingOffersForRider(@Param("riderId") UUID riderId);
+
+    @Query("""
+            SELECT o.riderId, COUNT(o) FROM RiderOfferEntity o
+             WHERE o.status = com.tomatolive.dispatch.domain.OfferStatus.PENDING
+               AND o.expiresAt > :now
+               AND o.riderId IN :riderIds
+             GROUP BY o.riderId
+            """)
+    List<Object[]> countActivePendingOffersByRider(@Param("riderIds") List<UUID> riderIds, @Param("now") Instant now);
 }

@@ -93,7 +93,7 @@ public class RiderGeoService {
                     .newGeoRadiusArgs()
                     .includeDistance()
                     .sortAscending()
-                    .limit(100);
+                    .limit(250);
 
             GeoResults<RedisGeoCommands.GeoLocation<String>> results =
                     redisTemplate.opsForGeo().radius(RIDER_GEO_KEY, circle, args);
