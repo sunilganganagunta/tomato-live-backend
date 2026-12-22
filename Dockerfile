@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
-FROM maven:3.9.9-eclipse-temurin-21 AS build
+FROM maven:3.9.9-eclipse-temurin-25 AS build
 WORKDIR /app
 COPY pom.xml .
 RUN mvn -B -q dependency:go-offline
 COPY src ./src
 RUN mvn -B -DskipTests package
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 WORKDIR /app
 # The JRE image has no wget. The Docker HEALTHCHECK below calls wget, so install it first.
 RUN apk add --no-cache wget \

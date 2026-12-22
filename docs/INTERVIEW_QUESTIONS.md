@@ -5,7 +5,7 @@
 ## Quick Pitches
 
 ### 2-Minute Introduction
-> "I built **Tomato Live**, an order dispatch and live tracking backend in **Java 21 and Spring Boot 3**, backed by **PostgreSQL with PostGIS** and **Redis**. The hardest engineering problems in food delivery are preventing duplicate orders, avoiding double rider assignments under concurrency, handling 5-second rider GPS pings without melting the database, and keeping AI customer support accurate. In Tomato Live, marking an order `READY` returns immediately and enqueues a job to **Redis Streams**. Background workers look up nearby online riders in **Redis GEO**, fan out 30-second expiring offers fairly, and use **PostgreSQL row-level locks (`FOR UPDATE`)**, atomic conditional capacity updates, and partial unique indexes as the final source of truth. Customers track live coordinates and dynamic ETA via **Server-Sent Events (SSE)**, payments are protected with **raw-body HMAC-SHA256** and replay checks, and AI support queries 6 authorized backend tools so it never hallucinates."
+> "I built **Tomato Live**, an order dispatch and live tracking backend in **Java 25 and Spring Boot 3**, backed by **PostgreSQL with PostGIS** and **Redis**. The hardest engineering problems in food delivery are preventing duplicate orders, avoiding double rider assignments under concurrency, handling 5-second rider GPS pings without melting the database, and keeping AI customer support grounded in backend state. In Tomato Live, marking an order `READY` returns immediately and enqueues a job to **Redis Streams**. Background workers look up nearby online riders in **Redis GEO**, fan out 30-second expiring offers fairly, and use **PostgreSQL row-level locks (`FOR UPDATE`)**, atomic conditional capacity updates, and partial unique indexes as the final source of truth. Customers track live coordinates and dynamic ETA via **Server-Sent Events (SSE)**, payments are protected with **raw-body HMAC-SHA256** and replay checks, and AI support uses six authorized backend tools with a deterministic fallback."
 
 ### 5-Minute Technical Explanation
 1. **Architecture:** Modular monolith (`auth`, `order`, `payment`, `rider`, `dispatch`, `tracking`, `support`, `ops`) — single deployable JAR/Docker image with independent `@Scheduled` workers (`DispatchStreamWorker`, `OfferTimeoutWorker`, `RiderOfflineSweepJob`).
@@ -19,8 +19,8 @@
 ## 62 Project-Specific Interview Questions & Answers
 
 ### Java & Spring Boot (Q1–Q8)
-1. **Why Java 21 for Tomato Live?**  
-   *Simple:* Java 21 gives LTS stability, records for immutable DTOs, switch expressions, and virtual threads.  
+1. **Why Java 25 for Tomato Live?**
+   *Simple:* Java 25 is the latest LTS release and gives records for immutable DTOs, switch expressions, virtual threads, and newer runtime improvements.
    *Code:* `OrderDtos.java` uses Java records (`OrderResponse`), and `LiveTrackingService` uses `Executors.newVirtualThreadPerTaskExecutor()` for non-blocking initial SSE delivery.  
    *Example:* Sending initial SSE state concurrently without creating heavy OS threads. *Follow-up:* When do virtual threads pin? Inside `synchronized` blocks doing blocking I/O.
 2. **Why a modular monolith instead of microservices?**  
@@ -159,21 +159,21 @@
     *Simple:* `subscribe()` validates `order.getCustomerId().equals(caller.getActorId())` and indexes emitters strictly by `orderId`.
 54. **How is ETA calculated when no external Maps API is integrated?**  
     *Simple:* `EtaCalculationService` computes Haversine distance (`rider -> restaurant -> customer` before pickup, `rider -> customer` after), divides by `TRACKING_AVG_SPEED_KMH` (`25 km/h`), adds remaining kitchen prep time, and applies a `1.15x` surge multiplier if busy.
-55. **How does AI support guarantee it never hallucinates order status or coordinates?**  
-    *Simple:* `AiSupportService` always runs 6 controlled Java service methods (`SupportToolsService`) first, enforces ownership, and passes only those verified facts to the LLM (or deterministic fallback).
+55. **How is AI support grounded, and what are the limits of LLM mode?**<br>
+    *Simple:* `AiSupportService` runs 6 authorized backend lookups before composing a response. The structured status and ETA fields come from backend state, but optional LLM-generated text is not guaranteed to be factually correct; a deterministic fallback is used when LLM mode is unavailable.
 56. **How can a client tell whether the AI answer came from an LLM or the deterministic fallback?**  
     *Simple:* `SupportAskResponse` returns `source` (`llm_tool_grounded` vs `deterministic_grounded`), `llm_used` (`true`/`false`), and `model_used`.
 57. **How does `DelayClassificationService` classify delays?**  
     *Simple:* Evaluates deterministic timestamp rules across `orders`, `dispatch_jobs`, and `rider_offers` into `PAYMENT_DELAY`, `RESTAURANT_PREPARATION_DELAY`, `NO_RIDER_AVAILABLE`, `RIDER_ASSIGNMENT_DELAY`, `RIDER_TRAVEL_DELAY`, or `UNKNOWN` with structured JSON evidence.
-58. **Why is `EVAL_ACTORS_ENABLED=false` in production?**  
-    *Simple:* Prevents unauthenticated callers from creating 100 test actors and valid JWTs on a live production server.
+58. **Why should `EVAL_ACTORS_ENABLED` usually be false outside the evaluator?**<br>
+    *Simple:* When enabled, the public `/api/eval/actors` endpoint is unauthenticated and is not covered by the application rate limiter; one request can create up to 1,200 actors and return their JWTs. Enable it only when the evaluator requires it, and disable or restrict it for general public use.
 
 ### HR, DevOps & Limitations Questions (Q59–Q62)
 59. **Walk through your CI/CD pipeline.**  
-    *Simple:* `.github/workflows/ci.yml` runs `mvn -B test`, `mvn -B -DskipTests package`, and `docker build` on JDK 21 for every push/PR to `main`.
+    *Simple:* `.github/workflows/ci.yml` runs `mvn -B test`, `mvn -B -DskipTests package`, and `docker build` on JDK 25 for every push/PR to `main`.
 60. **What is the biggest performance limitation of the current design?**  
     *Simple:* `LiveTrackingService` stores `SseEmitter` instances in single-JVM memory, so scaling to multiple API instances would require Redis Pub/Sub fan-out for SSE events; also ETA uses straight-line Haversine rather than live road routing.
 61. **Have you proven 50,000 orders/day in production?**  
-    *Simple (Honest):* No—we proved `300` concurrent orders / `100` riders in `29.69s` on single-node Docker (`~10 orders/sec` sustained throughput in that burst), which indicates strong single-node capacity, but true 50k/day production SLA requires multi-day cloud soak testing.
+    *Simple (Honest):* No. The testing report contains historical Docker-backed load figures, but this Java 25 audit did not rerun them; the current automated tests use H2 and mocked Redis. A production throughput claim needs a repeatable load test against real PostgreSQL/PostGIS and Redis, followed by cloud soak testing.
 62. **What was the toughest bug you fixed while building Tomato Live?**  
     *Simple:* Two real bugs caught by testing: (1) `@Modifying(clearAutomatically = true)` detaching `OrderEntity` before lazy `items` serialized, and (2) nearest-rider offer flooding during the 300-order test that left 80 riders idle until we added pending-offer fan-out counting.

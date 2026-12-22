@@ -1,6 +1,5 @@
 package com.tomatolive;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.tomatolive.auth.domain.RoleName;
 import com.tomatolive.auth.security.AuthenticatedUser;
 import com.tomatolive.dispatch.domain.OfferStatus;
@@ -59,11 +58,11 @@ class BonusAndContractVerificationTest extends BaseIntegrationTest {
         assertThat(openApi.getBody()).contains("/api/payments/webhook");
         assertThat(openApi.getBody()).contains("/api/support/ask");
 
-        ResponseEntity<JsonNode> docs = restTemplate.getForEntity("/docs", JsonNode.class);
+        ResponseEntity<String> docs = restTemplate.getForEntity("/docs", String.class);
         // /docs redirects (302) or serves Swagger HTML (200)
         assertThat(docs.getStatusCode().is2xxSuccessful() || docs.getStatusCode().is3xxRedirection()).isTrue();
 
-        ResponseEntity<JsonNode> health = restTemplate.getForEntity("/actuator/health", JsonNode.class);
+        ResponseEntity<String> health = restTemplate.getForEntity("/actuator/health", String.class);
         assertThat(health.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 

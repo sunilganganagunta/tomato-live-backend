@@ -1,6 +1,6 @@
 # Tomato Live — Order Dispatch and Live Tracking Backend
 
-A production-style, AI-first food delivery dispatch and live tracking backend built as a **modular monolith** with **Java 21**, **Spring Boot 3.3**, **PostgreSQL + PostGIS**, **Redis GEO + Redis Streams**, **Server-Sent Events (SSE)**, and **tool-grounded AI customer support**.
+A production-style, AI-first food delivery dispatch and live tracking backend built as a **modular monolith** with **Java 25**, **Spring Boot 3.5**, **PostgreSQL + PostGIS**, **Redis GEO + Redis Streams**, **Server-Sent Events (SSE)**, and **tool-grounded AI customer support**.
 
 ---
 
@@ -10,7 +10,7 @@ Real-time food delivery backends must handle four hard engineering problems simu
 1. **Strict State Integrity**: Orders cannot skip states or be accepted before payment verification; duplicate order submissions must be idempotent.
 2. **High-Frequency GPS Ingestion**: Riders send coordinates every ~5 seconds; writing every ping to PostgreSQL creates excessive I/O, while riders silent for >60 seconds must automatically go offline.
 3. **Zero-Double-Assignment Concurrent Dispatch**: Hundreds of orders becoming `READY` concurrently must be dispatched asynchronously to nearby eligible riders with 30-second expiring offers, atomic rider capacity enforcement, and zero double assignments.
-4. **Live Tracking & Grounded AI Support**: Customers need real-time SSE location/status/ETA streams and an AI assistant that never hallucinates statuses or coordinates.
+4. **Live Tracking & Grounded AI Support**: Customers need real-time SSE location/status/ETA streams and support answers based on authorized backend data. Optional LLM-generated text is not guaranteed to be factually correct; the backend also provides a deterministic fallback.
 
 ---
 
@@ -36,7 +36,7 @@ flowchart LR
 
 ## 3. Technology Stack
 
-- **Runtime & Framework**: Java 21, Spring Boot 3.3.5, Spring Web, Spring Security, Spring Data JPA, Bean Validation, Spring Actuator
+- **Runtime & Framework**: Java 25, Spring Boot 3.5.16, Spring Web, Spring Security, Spring Data JPA, Bean Validation, Spring Actuator
 - **Database & Spatial**: PostgreSQL 16 + PostGIS 3.4, Flyway migrations (`V1__init_schema.sql`), HikariCP connection pooling
 - **Caching, GEO & Queueing**: Redis 7.4 (Redis GEO for live rider coordinates, Redis Streams with Consumer Groups & DLQ for async dispatch)
 - **Security**: Stateless JWT (`jjwt`), BCrypt password hashing, HMAC-SHA256 raw-body webhook verification with constant-time comparison, Token-Bucket rate limiting
@@ -118,6 +118,8 @@ erDiagram
 
 - **Webhook (`POST /api/payments/webhook`)**: Reads exact raw `byte[]` body, verifies `X-Signature: t=<unix>,v1=<hex>` using `HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "<t>.<raw_body>")` with constant-time comparison, enforces timestamp tolerance (`300s`), validates `order_id` and `amount`, and deduplicates `event_id` in `payment_webhook_events`.
 - **AI Support (`POST /api/support/ask`)**: Runs 6 customer-scoped tools (`getOrderDetails`, `getOrderStatus`, `getRiderLocation`, `getOrderETA`, `getOrderTimeline`, `classifyDelayReason`). When `AI_API_KEY` is configured, an LLM formats the grounded tool outputs; when unavailable, a deterministic rule engine answers strictly from verified DB/Redis state.
+
+When `AI_API_KEY` is configured, the customer question and gathered order context are sent to the configured LLM provider. That context can include a delivery address and rider coordinates. Review privacy, consent, and provider-retention requirements before enabling it. The returned free-text answer is model-generated; use the structured backend fields as the authoritative status and ETA.
 - **ETA Calculation**: Uses `avgSpeedKmh` (default `25.0 km/h`) over Haversine distance (`rider -> restaurant -> customer` before pickup; `rider -> customer` after pickup), remaining prep time, and a 1.15x surge buffer when active demand exceeds `SURGE_DEMAND_RATIO_THRESHOLD`.
 
 ---
@@ -155,8 +157,10 @@ docker compose up --build
 API runs at `http://localhost:8080`, Swagger UI at `http://localhost:8080/docs`.
 
 ### Run Automated Tests
+Use Java 25 and confirm `mvn -version` reports Java 25; Maven uses the JDK selected by `JAVA_HOME`/`PATH`.
+
 ```bash
-mvn -B test
+mvn -B clean test
 ```
 
 ### Run Load Simulator (200 orders or 300-order stress mode)
@@ -165,12 +169,12 @@ mvn -B test
 python scripts/simulate-load.py --base-url http://localhost:8080 --orders 200 --riders 100
 python scripts/simulate-load.py --base-url http://localhost:8080 --stress
 
-# Zero-dependency Java 21 simulator
+# Zero-dependency Java 25 simulator
 java scripts/LoadSimulator.java --base-url http://localhost:8080 --orders 200 --riders 100
 java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress
 ```
 
-### Verified Load & Stress-Test Results (Real PostgreSQL 16/PostGIS + Redis 7.4)
+### Previously Recorded Load & Stress-Test Results (Real PostgreSQL 16/PostGIS + Redis 7.4)
 
 | Scenario | Created / READY | Assigned / Delivered | Pending / Expired / DLQ | Avg / P95 / Max Latency | Duplicate Assignments | Capacity Violations |
 |---|---:|---:|---:|---:|---:|---:|
@@ -179,6 +183,8 @@ java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress
 | **300 orders / 100 riders** | 300 / 300 | 300 / 300 | 0 / 0 / 0 | 5.29 s / 8.48 s / 9.13 s | **0** | **0** |
 
 See [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md) for full details (including simultaneous accept races, duplicate Redis events, 30s expiry reassignment, worker restart, and Redis pause/unpause recovery).
+
+> These load figures are historical results from an earlier Docker-enabled run. They were not rerun in the Java 25 validation; the local Docker Engine was unavailable. The verified current checks are the Java 25 Maven test and package runs in [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md).
 
 ### Documentation & Screenshots Index
 
@@ -205,10 +211,11 @@ See [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md) for full details (including
    - `REDIS_PASSWORD=<PASSWORD>`
    - `REDIS_SSL=true` (or `false` if non-TLS internal network)
    - `JWT_SECRET=<64-char-hex-secret>` (generate this in the host dashboard; never commit it)
-   - `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` for the Round 2 evaluator. `ProductionSecurityValidator` allows this published test value only while `EVAL_ACTORS_ENABLED=true`.
+   - `PAYMENT_WEBHOOK_SECRET=<evaluator-provided-test-secret>` only if the Round 2 evaluator requires it. `ProductionSecurityValidator` allows the published test value only while `EVAL_ACTORS_ENABLED=true`.
    - `EVAL_ACTORS_ENABLED=true` until 31 January 2027, then set it back to `false`
    - `DISPATCH_WORKER_ENABLED=true`
    - `AI_API_KEY=<optional-llm-key>` (when unset, AI support uses `deterministic_grounded` mode with `llm_used=false`)
+   > **Public-deployment warning:** when enabled, `/api/eval/actors` is unauthenticated and is not covered by the application rate limiter; one request can create up to 1,200 actors and return their JWTs. Enable it only when the evaluator requires it, and disable or restrict it for general public use. The published evaluation webhook key is not suitable for real payment notifications; configure a unique webhook secret before connecting a live provider.
 4. Verify after deployment:
    - `GET /actuator/health` returns `{"status":"UP", ...}`
    - `GET /docs` renders Swagger UI

@@ -2,7 +2,7 @@
 
 ## 1. Hosting Requirements
 Tomato Live requires:
-- Java 21 / Docker container runtime (`PORT` env binding)
+- Java 25 / Docker container runtime (`PORT` env binding)
 - PostgreSQL 16 with **PostGIS** extension (`CREATE EXTENSION IF NOT EXISTS postgis;`)
 - Redis 7+ (supports `GEOADD`, `GEORADIUS`, `XADD`, `XREADGROUP`, `XACK`, `XCLAIM`)
 - Persistent HTTPS endpoint without buffering on `GET /api/orders/{id}/track` (SSE)
@@ -40,7 +40,7 @@ REDIS_SSL=true
 # Generate JWT_SECRET in the host dashboard (openssl rand -hex 32). Never commit it.
 JWT_SECRET=<64-char-hex-secret>
 # Published evaluation secret. Allowed in production only while EVAL_ACTORS_ENABLED=true.
-PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test
+PAYMENT_WEBHOOK_SECRET=<evaluator-provided-test-secret>
 # Round 2 evaluator: keep this true until 31 January 2027, then set false.
 EVAL_ACTORS_ENABLED=true
 DISPATCH_WORKER_ENABLED=true
@@ -51,6 +51,8 @@ AI_API_KEY=
 ```
 
 > `ProductionSecurityValidator` prevents the `production` profile from booting if `JWT_SECRET` or `PAYMENT_WEBHOOK_SECRET` are missing, too short, or match local placeholder secrets (or the test webhook secret while `EVAL_ACTORS_ENABLED=false`).
+
+> **Public deployment safety:** When enabled, `/api/eval/actors` is unauthenticated and is not covered by the application rate limiter; a single request can create up to 1,200 actors and return their JWTs. Keep it disabled or restrict access except when an evaluator explicitly requires it. The published evaluation webhook key is for testing only and must not be used for real payment notifications.
 
 `CloudServiceUrls` runs at startup. If `DATABASE_URL` begins with `postgres://` or `postgresql://`, it rewrites that URL to a JDBC URL and copies the user and password into `DATABASE_USERNAME` and `DATABASE_PASSWORD`. If `REDIS_URL` begins with `redis://` or `rediss://`, it fills `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, and `REDIS_SSL`. A value that is already `jdbc:postgresql://` is not changed.
 

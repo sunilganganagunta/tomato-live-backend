@@ -2,7 +2,7 @@
 
 ## 1. Architectural Style: Modular Monolith with Async Workers
 
-Tomato Live is structured as a **single deployable Spring Boot 3.3.5 modular monolith** (`com.tomatolive.*`) with strict package boundaries, PostgreSQL/PostGIS as the ACID source of truth, Redis for low-latency GEO indexing and asynchronous Redis Streams queueing, and independent `@Scheduled` background workers.
+Tomato Live is structured as a **single deployable Spring Boot 3.5.16 modular monolith** (`com.tomatolive.*`) with strict package boundaries, PostgreSQL/PostGIS as the ACID source of truth, Redis for low-latency GEO indexing and asynchronous Redis Streams queueing, and independent `@Scheduled` background workers.
 
 ```mermaid
 flowchart TB
@@ -10,7 +10,7 @@ flowchart TB
     Clients -->|"HTTPS / REST / SSE"| Security["CorrelationIdFilter -> JwtAuthenticationFilter -> RateLimitFilter"]
     Security --> Controllers["REST & SSE Controllers"]
 
-    subgraph Monolith["Spring Boot 3 Modular Monolith (Java 21)"]
+    subgraph Monolith["Spring Boot 3 Modular Monolith (Java 25)"]
         Auth["auth (JWT, BCrypt, RBAC)"]
         Orders["order (State Machine, Idempotency)"]
         Payments["payment (HMAC-SHA256, Replay Guard)"]

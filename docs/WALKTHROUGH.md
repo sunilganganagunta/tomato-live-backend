@@ -6,7 +6,7 @@
 
 ### Minute 0–2: Project Overview
 - **Problem**: Tomato Live handles the hardest part of food delivery — reliable order lifecycles, 5-second rider GPS tracking, race-free concurrent rider dispatch, live SSE updates, and grounded AI support.
-- **Why Modular Monolith**: Instead of premature microservices (network hops, distributed transactions, multi-repo deployment), we built **one Spring Boot 3.3 deployable** with strict package boundaries (`auth`, `order`, `payment`, `rider`, `dispatch`, `tracking`, `support`, `ops`) and **independent background workers** (`DispatchStreamWorker`, `OfferTimeoutWorker`, `RiderOfflineSweepJob`).
+- **Why Modular Monolith**: Instead of premature microservices (network hops, distributed transactions, multi-repo deployment), we built **one Spring Boot 3 deployable** with strict package boundaries (`auth`, `order`, `payment`, `rider`, `dispatch`, `tracking`, `support`, `ops`) and **independent background workers** (`DispatchStreamWorker`, `OfferTimeoutWorker`, `RiderOfflineSweepJob`).
 
 ### Minute 2–5: API, Security & Idempotency
 - **JWT & 4 Roles**: `JwtAuthenticationFilter` validates stateless HS256 JWTs carrying `userId`, `actorId`, and `role` (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`). Every endpoint validates ownership (e.g., Customer A cannot read or track Customer B's order).

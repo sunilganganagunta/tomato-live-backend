@@ -7,7 +7,7 @@
 ### Slide 1: Title & Team Information
 - **Title:** Tomato Live — Real-Time Order Dispatch & Live Tracking Backend
 - **Subtitle:** AI-First Backend Engineering Hackathon | Solo Developer
-- **Stack:** Java 21, Spring Boot 3.3, PostgreSQL 16 + PostGIS, Redis GEO & Streams, SSE
+- **Stack:** Java 25, Spring Boot 3.5, PostgreSQL 16 + PostGIS, Redis GEO & Streams, SSE
 
 ### Slide 2: Problem Statement
 - Food delivery backends break under concurrency:
@@ -25,7 +25,7 @@
 - Diagram: Clients -> JWT/RateLimit Filters -> Modular Spring Boot API -> PostgreSQL (Source of Truth) + Redis GEO (5s GPS) + Redis Streams (Async Dispatch) -> SSE & AI Support.
 
 ### Slide 5: Technology Stack
-- Java 21 + Spring Boot 3.3.5 + Spring Security (JWT, BCrypt, RBAC)
+- Java 25 + Spring Boot 3.5.16 + Spring Security (JWT, BCrypt, RBAC)
 - PostgreSQL 16 + PostGIS 3.4 + Flyway (`V1__init_schema.sql`)
 - Redis 7.4 (GEO + Streams Consumer Groups + DLQ)
 - Server-Sent Events (`SseEmitter`) + OpenAPI 3 (`/docs`) + Docker Compose + GitHub Actions

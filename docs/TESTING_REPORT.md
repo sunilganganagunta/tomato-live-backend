@@ -1,19 +1,25 @@
 # Tomato Live — Testing & Stress-Test Report
 
-All tests below were executed on the current codebase (`Java 21.0.12`, `Spring Boot 3.3.5`).
+The automated JUnit suite below was rerun on the current codebase with `Java 25.0.5.1` and `Spring Boot 3.5.16`. The Docker Compose and load-test results in sections 2–3 are historical and were not rerun during this validation because the Docker engine was unavailable.
 
 ---
 
 ## 1. Automated JUnit 5 Suite (`mvn -B clean test`)
 
 - **Command:** `mvn -B clean test`
-- **Result:** **14 / 14 passed** (`Failures: 0, Errors: 0, Skipped: 0`)
+- **Environment:** Eclipse Temurin `25.0.5.1`; Maven `3.9.9`
+- **Result:** **19 / 19 passed** (`Failures: 0, Errors: 0, Skipped: 0`)
+- **Package check:** `mvn -B package -DskipTests` — passed.
+- **Whitespace check:** `git diff --check` — passed.
+- **Warnings:** Spring Boot test `@MockBean` is deprecated for removal; Java 25 also reports Jansi restricted-native-access, Guava `Unsafe`, and dynamic Java-agent-loading warnings. No warning failed the build.
+- **Database/Redis scope:** The automated suite uses H2 in PostgreSQL mode and mocked Redis. It does not replace verification against real PostgreSQL/PostGIS and Redis.
 - **Test Classes:**
   1. `OrderStateMachineAndIdempotencyTest` (3 tests): Role/JWT/ownership enforcement, concurrent duplicate `Idempotency-Key` race (`6` threads -> `1` order created, payload mismatch -> `409`), payment-before-accept gate & illegal transitions.
   2. `PaymentWebhookSecurityTest` (1 test): Invalid signature (`401`), expired signature (`401`), wrong amount (`400`), valid signature (`200 PROCESSED`), duplicate delivery (`200 ALREADY_PROCESSED`), tampered replay (`409`).
   3. `DispatchRaceIntegrationTest` (6 tests): Two riders accepting same order (`1` winner), single rider exceeding capacity (`2/3` succeed), timeout vs accept race, duplicate dispatch events, offline rider rejection, and `100` riders / `300` orders concurrent dispatch.
-  4. `TrackingAndSupportIntegrationTest` (1 test): Full lifecycle (`POST /api/riders/{id}/location`, stale ping `409`, order -> pay -> accept -> ready -> offer -> accept -> pickup -> `/api/support/ask` grounded answer -> cross-customer `403` -> deliver -> SSE stream verification).
+  4. `TrackingAndSupportIntegrationTest` (1 test): Full lifecycle (`POST /api/riders/{id}/location`, stale ping `409`, order -> pay -> accept -> ready -> offer -> accept -> pickup -> `/api/support/ask` deterministic fallback and ownership check -> deliver -> terminal-order SSE status and ETA snapshot).
   5. `BonusAndContractVerificationTest` (3 tests): `/v3/api-docs`, `/docs`, `/actuator/health`, Bonus 1 batch compatibility, and `ProductionSecurityValidator` secret checks.
+  6. `CloudServiceUrlsTest` (5 tests): Cloud Postgres and Redis URL conversion, TLS handling, unchanged local JDBC URLs, and malformed database URL rejection.
 
 ---
 
