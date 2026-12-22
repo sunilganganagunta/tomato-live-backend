@@ -28,10 +28,10 @@ Tomato Live is a production-style food delivery dispatch and live tracking backe
 
 ## 3. Final Submission Checklist
 
-- [ ] **GitHub URL:** `https://github.com/<USERNAME>/tomato-live-backend` (ready to push from local `main`)
-- [ ] **Live API URL:** Pending cloud hosting provisioning & user deployment
+- [x] **GitHub URL:** https://github.com/sunilganganagunta/tomato-live-backend (public repository created 22 December 2026, after the 21 December 2026 00:00 IST cutoff)
+- [ ] **Live API URL:** Not deployed. A free Render blueprint is in `render.yaml`, and it is not applied until hosting spend is approved. The free tier sleeps and its Postgres expires before 31 January 2027.
 - [x] **README:** [README.md](../README.md)
-- [x] **Architecture & Docs:** [docs/ARCHITECTURE.md](ARCHITECTURE.md), [API_DOCUMENTATION.md](API_DOCUMENTATION.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md), [DISPATCH_ALGORITHM.md](DISPATCH_ALGORITHM.md), [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)
+- [x] **Architecture & Docs:** [ARCHITECTURE.md](../ARCHITECTURE.md), [API_DOCUMENTATION.md](API_DOCUMENTATION.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md), [DISPATCH_ALGORITHM.md](DISPATCH_ALGORITHM.md), [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)
 - [x] **Demo Presentation & Script:** [docs/PRESENTATION.md](PRESENTATION.md), [docs/WALKTHROUGH.md](WALKTHROUGH.md)
 - [x] **Screenshots & Demo Script:** `docs/screenshots/` + `docs/DEMO_SCRIPT.md`
 - [x] **Testing Report & Checklist:** `docs/TESTING_REPORT.md`, [docs/EVALUATION_CHECKLIST.md](EVALUATION_CHECKLIST.md)

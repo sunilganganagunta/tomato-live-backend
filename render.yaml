@@ -1,0 +1,70 @@
+# Free-tier Render Blueprint for Tomato Live.
+# Applying this file creates real Render resources. It is pinned to plan: free
+# so it does not select a paid database by accident. Do not change plan values
+# until you have approved the monthly cost. See docs/DEPLOYMENT_GUIDE.md.
+#
+# Free limits that matter for Round 2:
+# - The web service sleeps after 15 minutes without traffic, which pauses dispatch.
+# - Free Postgres expires 30 days after creation and is deleted after a grace period.
+# - Free Key Value does not persist data across restarts. Postgres dispatch jobs still recover.
+
+projects:
+  - name: tomato-live
+    environments:
+      - name: production
+        services:
+          - type: web
+            name: tomato-live-api
+            runtime: docker
+            plan: free
+            region: singapore
+            healthCheckPath: /actuator/health
+            envVars:
+              - key: SPRING_PROFILES_ACTIVE
+                value: production
+              - key: EVAL_ACTORS_ENABLED
+                value: "true"
+              - key: DISPATCH_WORKER_ENABLED
+                value: "true"
+              - key: PAYMENT_WEBHOOK_SECRET
+                value: whsec_aiopen_r2_test
+              - key: JWT_SECRET
+                generateValue: true
+              - key: JAVA_OPTS
+                value: "-Xms128m -Xmx256m -XX:+UseSerialGC"
+              - key: DB_POOL_MAX
+                value: "5"
+              - key: DB_POOL_MIN_IDLE
+                value: "1"
+              - key: DATABASE_URL
+                fromDatabase:
+                  name: tomato-live-postgres
+                  property: connectionString
+              - key: DATABASE_USERNAME
+                fromDatabase:
+                  name: tomato-live-postgres
+                  property: user
+              - key: DATABASE_PASSWORD
+                fromDatabase:
+                  name: tomato-live-postgres
+                  property: password
+              - key: REDIS_URL
+                fromService:
+                  name: tomato-live-redis
+                  type: keyvalue
+                  property: connectionString
+
+          - type: keyvalue
+            name: tomato-live-redis
+            plan: free
+            region: singapore
+            maxmemoryPolicy: noeviction
+            ipAllowList: []
+
+        databases:
+          - name: tomato-live-postgres
+            plan: free
+            region: singapore
+            postgresMajorVersion: "16"
+            databaseName: tomatolive
+            ipAllowList: []

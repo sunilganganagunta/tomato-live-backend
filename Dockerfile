@@ -8,7 +8,9 @@ RUN mvn -B -DskipTests package
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
-RUN addgroup -S app && adduser -S app -G app
+# The JRE image has no wget. The Docker HEALTHCHECK below calls wget, so install it first.
+RUN apk add --no-cache wget \
+ && addgroup -S app && adduser -S app -G app
 USER app
 COPY --from=build /app/target/tomato-live-backend-*.jar app.jar
 EXPOSE 8080

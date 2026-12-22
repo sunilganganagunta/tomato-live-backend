@@ -182,7 +182,7 @@ See [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md) for full details (including
 
 ### Documentation & Screenshots Index
 
-- [Architecture Guide](docs/ARCHITECTURE.md) | [API Documentation](docs/API_DOCUMENTATION.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
+- [Architecture Guide](ARCHITECTURE.md) | [API Documentation](docs/API_DOCUMENTATION.md) | [Database Schema](docs/DATABASE_SCHEMA.md)
 - [Dispatch Algorithm](docs/DISPATCH_ALGORITHM.md) | [Deployment Guide](docs/DEPLOYMENT_GUIDE.md) | [Testing Report](docs/TESTING_REPORT.md)
 - [Evaluation Checklist](docs/EVALUATION_CHECKLIST.md) | [Walkthrough](docs/WALKTHROUGH.md) | [Presentation (12 Slides)](docs/PRESENTATION.md)
 - [Interview Q&A (60+)](docs/INTERVIEW_QUESTIONS.md) | [Demo Script](docs/DEMO_SCRIPT.md) | [Submission Materials](docs/SUBMISSION_MATERIALS.md)
@@ -204,9 +204,9 @@ See [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md) for full details (including
    - `REDIS_PORT=<PORT>`
    - `REDIS_PASSWORD=<PASSWORD>`
    - `REDIS_SSL=true` (or `false` if non-TLS internal network)
-   - `JWT_SECRET=<64-char-hex-secret>`
-   - `PAYMENT_WEBHOOK_SECRET=<whsec_generated_secret>`
-   - `EVAL_ACTORS_ENABLED=false` (set `true` only during automated evaluation)
+   - `JWT_SECRET=<64-char-hex-secret>` (generate this in the host dashboard; never commit it)
+   - `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` for the Round 2 evaluator. `ProductionSecurityValidator` allows this published test value only while `EVAL_ACTORS_ENABLED=true`.
+   - `EVAL_ACTORS_ENABLED=true` until 31 January 2027, then set it back to `false`
    - `DISPATCH_WORKER_ENABLED=true`
    - `AI_API_KEY=<optional-llm-key>` (when unset, AI support uses `deterministic_grounded` mode with `llm_used=false`)
 4. Verify after deployment:
