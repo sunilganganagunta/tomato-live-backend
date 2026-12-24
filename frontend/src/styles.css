@@ -396,10 +396,21 @@ body {
   color: #fca5a5;
 }
 
+.badge.health-unconfigured {
+  border-color: var(--warn);
+  color: #fde68a;
+}
+
 .alert {
   padding: 0.65rem 0.8rem;
   border-radius: 8px;
   font-size: 0.88rem;
+}
+
+.alert.warn {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid var(--warn);
+  color: #fde68a;
 }
 
 .alert.error {

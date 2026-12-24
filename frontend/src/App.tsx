@@ -18,14 +18,21 @@ export function App() {
       return null;
     }
   });
-  const [backendStatus, setBackendStatus] = useState<'checking' | 'UP' | 'DOWN'>('checking');
+  const apiBaseUrl = getApiBaseUrl();
+  const [backendStatus, setBackendStatus] = useState<'checking' | 'UP' | 'DOWN' | 'UNCONFIGURED'>(() =>
+    apiBaseUrl ? 'checking' : 'UNCONFIGURED'
+  );
 
   useEffect(() => {
+    if (!apiBaseUrl) {
+      setBackendStatus('UNCONFIGURED');
+      return;
+    }
     void api
       .getHealth()
       .then((h) => setBackendStatus(h.status === 'UP' ? 'UP' : 'DOWN'))
       .catch(() => setBackendStatus('DOWN'));
-  }, []);
+  }, [apiBaseUrl]);
 
   const handleAuthenticated = (next: AuthSession) => {
     setSession(next);
@@ -52,7 +59,9 @@ export function App() {
 
         <div className="topbar-meta">
           <span className={`badge health-${backendStatus.toLowerCase()}`}>
-            API ({getApiBaseUrl()}): {backendStatus}
+            {backendStatus === 'UNCONFIGURED'
+              ? 'Backend: Not Configured (Pending Cloud Deploy)'
+              : `API (${apiBaseUrl}): ${backendStatus}`}
           </span>
           {session && (
             <>
@@ -68,6 +77,19 @@ export function App() {
       </header>
 
       <main className="main-content">
+        {backendStatus === 'UNCONFIGURED' && (
+          <div className="alert warn" style={{ marginBottom: '1rem' }}>
+            <strong>Backend Pending Deployment:</strong> Set <code>VITE_API_BASE_URL</code> in Vercel to the
+            live HTTPS Azure backend URL once deployed. No localhost calls or mocked responses are used in
+            production.
+          </div>
+        )}
+        {backendStatus === 'DOWN' && (
+          <div className="alert error" style={{ marginBottom: '1rem' }}>
+            <strong>Backend Unreachable:</strong> Health check to <code>{apiBaseUrl}</code> failed. Verify the
+            backend service is running and allows this frontend origin in <code>CORS_ALLOWED_ORIGINS</code>.
+          </div>
+        )}
         {!session ? (
           <div className="landing">
             <div className="hero">

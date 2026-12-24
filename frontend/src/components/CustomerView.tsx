@@ -108,7 +108,8 @@ export function CustomerView({ session }: CustomerViewProps) {
 
   // Live SSE tracking subscription for the selected activeOrder
   useEffect(() => {
-    if (!activeOrder) return;
+    const baseUrl = getApiBaseUrl();
+    if (!activeOrder || !baseUrl) return;
     const orderId = activeOrder.id;
     setTracking({
       connection: 'connecting',
@@ -122,7 +123,7 @@ export function CustomerView({ session }: CustomerViewProps) {
     });
 
     const sub = subscribeOrderTrackingStream(
-      `${getApiBaseUrl()}/api/orders/${orderId}/track`,
+      `${baseUrl}/api/orders/${orderId}/track`,
       session.token,
       (evt) => {
         try {

@@ -14,11 +14,34 @@ import type {
   SupportAskResponse,
 } from '../types';
 
-const DEFAULT_API_BASE = 'http://localhost:8080';
+const DEFAULT_DEV_API_BASE = 'http://localhost:8080';
 
-export function getApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL as string | undefined;
-  return (configured && configured.trim() ? configured.trim() : DEFAULT_API_BASE).replace(/\/+$/, '');
+export function resolveApiBaseUrl(configured: string | undefined, isDev: boolean): string | null {
+  const trimmed = configured?.trim().replace(/\/+$/, '') ?? '';
+  if (!trimmed) {
+    return isDev ? DEFAULT_DEV_API_BASE : null;
+  }
+  if (!isDev) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '0.0.0.0' ||
+        host.endsWith('.invalid')
+      ) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return trimmed;
+}
+
+export function getApiBaseUrl(): string | null {
+  return resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL as string | undefined, import.meta.env.DEV);
 }
 
 export class ApiClientError extends Error {
@@ -51,7 +74,16 @@ async function request<T>(
     headers['Authorization'] = `Bearer ${options.token}`;
   }
 
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) {
+    throw new ApiClientError(
+      503,
+      'BACKEND_NOT_CONFIGURED',
+      'Backend API URL (VITE_API_BASE_URL) is not configured yet. Complete backend cloud deployment to enable API actions.'
+    );
+  }
+
+  const res = await fetch(`${baseUrl}${path}`, {
     method: options.method ?? 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
