@@ -2,6 +2,8 @@ package com.tomatolive.eval;
 
 import com.tomatolive.eval.EvalActorsDtos.EvalActorsRequest;
 import com.tomatolive.eval.EvalActorsDtos.EvalActorsResponse;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -22,7 +24,15 @@ public class EvalActorsController {
 
     @PostMapping("/actors")
     @Operation(summary = "Provision test riders, restaurants, and customers with valid JWTs")
-    public ResponseEntity<EvalActorsResponse> createActors(@Valid @RequestBody EvalActorsRequest request) {
+    public ResponseEntity<EvalActorsResponse> createActors(
+            @Parameter(
+                    name = "X-Eval-Secret",
+                    in = ParameterIn.HEADER,
+                    required = true,
+                    description = "Required when evaluator actor provisioning is enabled; provisioning is disabled otherwise.")
+            @RequestHeader(value = "X-Eval-Secret", required = false) String evalSecret,
+            @Valid @RequestBody EvalActorsRequest request) {
+        evalActorsService.requireProvisioningAccess(evalSecret);
         return ResponseEntity.status(HttpStatus.CREATED).body(evalActorsService.generateActors(request));
     }
 }

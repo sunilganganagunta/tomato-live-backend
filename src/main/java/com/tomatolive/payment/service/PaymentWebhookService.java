@@ -25,7 +25,11 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -65,16 +69,23 @@ public class PaymentWebhookService {
     }
 
     public WebhookAckResponse processWebhook(byte[] rawBodyBytes, String signatureHeader) {
-        String rawBody = new String(rawBodyBytes, StandardCharsets.UTF_8);
-        String payloadHash = HashUtils.sha256Hex(rawBody);
+        String payloadHash = HashUtils.sha256Hex(rawBodyBytes);
 
         // 1. Verify HMAC-SHA256 signature and timestamp tolerance before trusting any payload field
-        verifySignature(rawBody, signatureHeader);
+        verifySignature(rawBodyBytes, signatureHeader);
 
         // 2. Parse payload
         WebhookPayload payload;
         try {
+            String rawBody = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(rawBodyBytes))
+                    .toString();
             payload = objectMapper.readValue(rawBody, WebhookPayload.class);
+        } catch (CharacterCodingException ex) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_WEBHOOK_PAYLOAD",
+                    "Webhook body must be valid UTF-8 JSON.");
         } catch (Exception ex) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_WEBHOOK_PAYLOAD",
                     "Malformed payment webhook JSON payload.");
@@ -198,7 +209,7 @@ public class PaymentWebhookService {
         webhookEventRepository.save(entity);
     }
 
-    private void verifySignature(String rawBody, String signatureHeader) {
+    private void verifySignature(byte[] rawBody, String signatureHeader) {
         if (signatureHeader == null || signatureHeader.isBlank()) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "MISSING_WEBHOOK_SIGNATURE",
                     "X-Signature header is required.");
@@ -221,6 +232,10 @@ public class PaymentWebhookService {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_WEBHOOK_SIGNATURE",
                     "Malformed X-Signature header. Expected format: t=<unix>,v1=<hex>.");
         }
+        if (!timestampStr.matches("-?[0-9]{1,19}")) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_WEBHOOK_SIGNATURE",
+                    "Invalid timestamp in X-Signature header.");
+        }
 
         long timestampSec;
         try {
@@ -232,14 +247,22 @@ public class PaymentWebhookService {
 
         long nowSec = Instant.now().getEpochSecond();
         long tolerance = properties.getPayment().getWebhookToleranceSeconds();
-        if (Math.abs(nowSec - timestampSec) > tolerance) {
+        BigInteger delta = BigInteger.valueOf(nowSec).subtract(BigInteger.valueOf(timestampSec)).abs();
+        if (tolerance < 0 || delta.compareTo(BigInteger.valueOf(tolerance)) > 0) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "EXPIRED_WEBHOOK_SIGNATURE",
                     "Webhook signature timestamp is outside the allowed tolerance window.");
         }
 
-        String signedPayload = timestampStr + "." + rawBody;
+        if (!v1Signature.matches("(?i)[0-9a-f]{64}")) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_WEBHOOK_SIGNATURE",
+                    "Webhook HMAC signature must be a 32-byte hexadecimal value.");
+        }
+        byte[] prefix = (timestampStr + ".").getBytes(StandardCharsets.US_ASCII);
+        byte[] signedPayload = new byte[prefix.length + rawBody.length];
+        System.arraycopy(prefix, 0, signedPayload, 0, prefix.length);
+        System.arraycopy(rawBody, 0, signedPayload, prefix.length, rawBody.length);
         String expectedHex = HashUtils.hmacSha256Hex(properties.getPayment().getWebhookSecret(), signedPayload);
-        if (!HashUtils.constantTimeEquals(expectedHex.toLowerCase(), v1Signature.toLowerCase())) {
+        if (!HashUtils.constantTimeEquals(expectedHex, v1Signature.toLowerCase())) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_WEBHOOK_SIGNATURE",
                     "Webhook HMAC signature verification failed.");
         }

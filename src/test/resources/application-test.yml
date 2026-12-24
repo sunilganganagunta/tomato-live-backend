@@ -30,11 +30,15 @@ tomatolive:
     webhook-tolerance-seconds: 300
   eval:
     actors-enabled: true
+    actors-secret: test-eval-secret-that-is-long-enough-for-integration-tests
   dispatch:
     offer-ttl-seconds: 30
     search-radius-km: 15.0
     rider-offline-threshold-seconds: 60
     worker-enabled: false
+  pricing:
+    tax-rate-percent: 0
+    delivery-fee: 0
   ai:
     api-key: ""
   rate-limit:

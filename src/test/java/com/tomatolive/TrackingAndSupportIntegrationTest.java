@@ -12,6 +12,7 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.*;
 
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -38,8 +39,7 @@ class TrackingAndSupportIntegrationTest extends BaseIntegrationTest {
     @Test
     void fullLifecycleLocationOffersTrackingSseAndAiSupport() throws Exception {
         // 1. Provision actors
-        HttpHeaders jsonHeaders = new HttpHeaders();
-        jsonHeaders.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders jsonHeaders = evalHeaders();
         ResponseEntity<JsonNode> actorsResp = restTemplate.postForEntity("/api/eval/actors",
                 new HttpEntity<>(Map.of(
                         "riders", 1,
@@ -56,6 +56,7 @@ class TrackingAndSupportIntegrationTest extends BaseIntegrationTest {
         String restToken = actorsResp.getBody().get("restaurants").get(0).get("token").asText();
         String custToken = actorsResp.getBody().get("customers").get(0).get("token").asText();
         String otherCustToken = actorsResp.getBody().get("customers").get(1).get("token").asText();
+        UUID menuItemId = seedMenuItem(UUID.fromString(restId), "Dosa", new BigDecimal("250.00"));
 
         // 2. Rider sends location ping & rejects invalid/stale timestamps
         HttpHeaders rHeaders = authHeaders(riderToken);
@@ -76,7 +77,7 @@ class TrackingAndSupportIntegrationTest extends BaseIntegrationTest {
         ResponseEntity<JsonNode> orderResp = restTemplate.postForEntity("/api/orders",
                 new HttpEntity<>(Map.of(
                         "restaurant_id", restId,
-                        "items", List.of(Map.of("name", "Dosa", "quantity", 1, "unit_price", 250)),
+                        "items", List.of(Map.of("menu_item_id", menuItemId, "quantity", 1)),
                         "delivery_lat", 19.0820,
                         "delivery_lng", 72.8850
                 ), cHeaders), JsonNode.class);
@@ -140,17 +141,42 @@ class TrackingAndSupportIntegrationTest extends BaseIntegrationTest {
                 HttpMethod.GET, new HttpEntity<>(authHeaders(otherCustToken)), String.class);
         assertThat(otherSse.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
 
+        ResponseEntity<String> queryTokenSse = restTemplate.getForEntity(
+                "/api/orders/" + orderId + "/track?token=" + custToken, String.class);
+        assertThat(queryTokenSse.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        ResponseEntity<Void> otherSession = restTemplate.exchange(
+                "/api/orders/" + orderId + "/track-session", HttpMethod.POST,
+                new HttpEntity<>(authHeaders(otherCustToken)), Void.class);
+        assertThat(otherSession.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
         // Rider delivers order, releasing capacity
         assertThat(restTemplate.postForEntity("/api/orders/" + orderId + "/status",
                 new HttpEntity<>(Map.of("status", "DELIVERED"), rHeaders), JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // SSE on completed order immediately returns initial status + eta_update and closes cleanly
+        // A short-lived HttpOnly cookie lets native browser EventSource authenticate without URL tokens.
+        ResponseEntity<Void> session = restTemplate.exchange(
+                "/api/orders/" + orderId + "/track-session", HttpMethod.POST,
+                new HttpEntity<>(authHeaders(custToken)), Void.class);
+        assertThat(session.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        String setCookie = session.getHeaders().getFirst(HttpHeaders.SET_COOKIE);
+        assertThat(setCookie).contains("TOMATO_TRACKING=").contains("HttpOnly")
+                .contains("SameSite=Strict").contains("Path=/api/orders/" + orderId + "/track");
+        String trackingCookie = setCookie.substring("TOMATO_TRACKING=".length(), setCookie.indexOf(';'));
+
+        HttpHeaders cookieHeaders = new HttpHeaders();
+        cookieHeaders.add(HttpHeaders.COOKIE, "TOMATO_TRACKING=" + trackingCookie);
         ResponseEntity<String> sseStream = restTemplate.exchange("/api/orders/" + orderId + "/track",
-                HttpMethod.GET, new HttpEntity<>(authHeaders(custToken)), String.class);
+                HttpMethod.GET, new HttpEntity<>(cookieHeaders), String.class);
         assertThat(sseStream.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(sseStream.getBody()).contains("event:order_status");
         assertThat(sseStream.getBody()).contains("DELIVERED");
         assertThat(sseStream.getBody()).contains("event:eta_update");
+
+        ResponseEntity<String> crossOrderSse = restTemplate.exchange(
+                "/api/orders/" + UUID.randomUUID() + "/track", HttpMethod.GET,
+                new HttpEntity<>(cookieHeaders), String.class);
+        assertThat(crossOrderSse.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
 
         // Run offline sweep check cleanly
         offlineSweepJob.markOfflineRiders();

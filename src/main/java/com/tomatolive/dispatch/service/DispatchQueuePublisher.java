@@ -4,6 +4,7 @@ import com.tomatolive.config.TomatoLiveProperties;
 import com.tomatolive.order.dto.OrderDtos.OrderReadyEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.connection.RedisStreamCommands.XAddOptions;
 import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -37,6 +38,8 @@ public class DispatchQueuePublisher {
         publishOrderReady(event.orderId());
     }
 
+    private static final long MAX_STREAM_LEN = 10_000L;
+
     public String publishOrderReady(UUID orderId) {
         String streamKey = properties.getDispatch().getStreamKey();
         try {
@@ -44,14 +47,16 @@ public class DispatchQueuePublisher {
                     StreamRecords.string(Map.of(
                             "orderId", orderId.toString(),
                             "enqueuedAt", Instant.now().toString()
-                    )).withStreamKey(streamKey)
+                    )).withStreamKey(streamKey),
+                    XAddOptions.maxlen(MAX_STREAM_LEN).approximateTrimming(true)
             );
             String msgId = recordId != null ? recordId.getValue() : null;
             log.debug("Published order {} to Redis Stream {} (msgId={})", orderId, streamKey, msgId);
             return msgId;
         } catch (Exception ex) {
             // DispatchJobEntity is already persisted as QUEUED in PostgreSQL; outbox recovery worker will pick it up.
-            log.warn("Failed to push order {} to Redis Stream (DB outbox fallback active): {}", orderId, ex.getMessage());
+            log.warn("Failed to push order {} to Redis Stream (DB outbox fallback active, error type={})",
+                    orderId, ex.getClass().getSimpleName());
             return null;
         }
     }
@@ -63,10 +68,12 @@ public class DispatchQueuePublisher {
                             "orderId", orderId.toString(),
                             "reason", reason != null ? reason : "unknown",
                             "failedAt", Instant.now().toString()
-                    )).withStreamKey(properties.getDispatch().getDlqStreamKey())
+                    )).withStreamKey(properties.getDispatch().getDlqStreamKey()),
+                    XAddOptions.maxlen(MAX_STREAM_LEN).approximateTrimming(true)
             );
         } catch (Exception ex) {
-            log.error("Failed to publish order {} to DLQ stream: {}", orderId, ex.getMessage());
+            log.error("Failed to publish order {} to DLQ stream (error type={})",
+                    orderId, ex.getClass().getSimpleName());
         }
     }
 }

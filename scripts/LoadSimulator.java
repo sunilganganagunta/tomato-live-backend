@@ -15,7 +15,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Tomato Live — Zero-Dependency Java 21 Load & Stress Simulator (G2)
+ * Tomato Live - Zero-dependency Java load and stress simulator (G2)
  * Exercises real HTTP APIs only. Run directly with:
  *   java scripts/LoadSimulator.java --base-url http://localhost:8080 --orders 200 --riders 100
  *   java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress
@@ -33,6 +33,7 @@ public class LoadSimulator {
         int restaurants = 10;
         int capacity = 2;
         String webhookSecret = "whsec_aiopen_r2_test";
+        String evalSecret = System.getenv("EVAL_ACTORS_SECRET");
         boolean stress = false;
 
         for (int i = 0; i < args.length; i++) {
@@ -43,6 +44,7 @@ public class LoadSimulator {
                 case "--restaurants" -> restaurants = Integer.parseInt(args[++i]);
                 case "--capacity" -> capacity = Integer.parseInt(args[++i]);
                 case "--webhook-secret" -> webhookSecret = args[++i];
+                case "--eval-secret" -> evalSecret = args[++i];
                 case "--stress" -> stress = true;
             }
         }
@@ -58,7 +60,10 @@ public class LoadSimulator {
         String actorsReq = String.format(Locale.US,
                 "{\"riders\":%d,\"restaurants\":%d,\"customers\":%d,\"near\":{\"lat\":12.9716,\"lng\":77.5946},\"rider_capacity\":%d}",
                 riders, restaurants, Math.min(orders, 200), capacity);
-        var actorsResp = post(baseUrl + "/api/eval/actors", actorsReq, null, Map.of());
+        Map<String, String> evalHeaders = (evalSecret != null && !evalSecret.isBlank())
+                ? Map.of("X-Eval-Secret", evalSecret)
+                : Map.of();
+        var actorsResp = post(baseUrl + "/api/eval/actors", actorsReq, null, evalHeaders);
         if (actorsResp.statusCode() < 200 || actorsResp.statusCode() >= 300) {
             throw new IllegalStateException("Failed to provision actors: " + actorsResp.statusCode() + " " + actorsResp.body());
         }
@@ -68,6 +73,17 @@ public class LoadSimulator {
         List<Actor> custList = parseActors(extractArray(actorsResp.body(), "customers"), false);
         System.out.printf("      Provisioned %d riders, %d restaurants, %d customers.%n",
                 riderList.size(), restList.size(), custList.size());
+        Map<String, String> menuItemByRestaurant = new ConcurrentHashMap<>();
+        for (Actor restaurant : restList) {
+            String menuBody = "{\"name\":\"Meal\",\"description\":\"Load simulator item\",\"price\":250,\"available\":true}";
+            var menuResp = post(baseUrl + "/api/restaurants/" + restaurant.id() + "/menu",
+                    menuBody, restaurant.token(), Map.of());
+            if (menuResp.statusCode() != 201) {
+                throw new IllegalStateException("Failed to create menu item for restaurant " +
+                        restaurant.id() + ": " + menuResp.statusCode() + " " + menuResp.body());
+            }
+            menuItemByRestaurant.put(restaurant.id(), extractString(menuResp.body(), "id"));
+        }
 
         AtomicBoolean stop = new AtomicBoolean(false);
         Set<String> assignedOrders = ConcurrentHashMap.newKeySet();
@@ -150,8 +166,9 @@ public class LoadSimulator {
                     Actor cust = custList.get(idx % custList.size());
                     Actor rest = restList.get(idx % restList.size());
                     String orderBody = String.format(Locale.US,
-                            "{\"restaurant_id\":\"%s\",\"items\":[{\"name\":\"Meal\",\"quantity\":1,\"unit_price\":250}],\"delivery_lat\":%.6f,\"delivery_lng\":%.6f}",
-                            rest.id(), 12.975 + (Math.random() - 0.5) * 0.02, 77.598 + (Math.random() - 0.5) * 0.02);
+                            "{\"restaurant_id\":\"%s\",\"items\":[{\"menu_item_id\":\"%s\",\"quantity\":1}],\"delivery_lat\":%.6f,\"delivery_lng\":%.6f}",
+                            rest.id(), menuItemByRestaurant.get(rest.id()),
+                            12.975 + (Math.random() - 0.5) * 0.02, 77.598 + (Math.random() - 0.5) * 0.02);
                     var oResp = post(finalBase + "/api/orders", orderBody, cust.token(),
                             Map.of("Idempotency-Key", "jsim-" + UUID.randomUUID()));
                     if (oResp.statusCode() < 200 || oResp.statusCode() >= 300) {
@@ -159,8 +176,14 @@ public class LoadSimulator {
                         return;
                     }
                     String oid = extractString(oResp.body(), "id");
-                    String payBody = String.format("{\"id\":\"evt_jsim_%s\",\"type\":\"payment.succeeded\",\"data\":{\"order_id\":\"%s\",\"amount\":250}}",
-                            UUID.randomUUID(), oid);
+                    String amount = extractDecimal(oResp.body(), "total");
+                    if (amount.isEmpty()) {
+                        failedOrders.incrementAndGet();
+                        return;
+                    }
+                    String payBody = String.format(Locale.US,
+                            "{\"id\":\"evt_jsim_%s\",\"type\":\"payment.succeeded\",\"data\":{\"order_id\":\"%s\",\"amount\":%s}}",
+                            UUID.randomUUID(), oid, amount);
                     String sig = sign(finalSecret, payBody);
                     var pResp = post(finalBase + "/api/payments/webhook", payBody, null, Map.of("X-Signature", sig));
                     if (pResp.statusCode() != 200) {
@@ -279,5 +302,10 @@ public class LoadSimulator {
     private static String extractNumber(String obj, String key) {
         Matcher m = Pattern.compile("\"" + key + "\":(\\d+)").matcher(obj);
         return m.find() ? m.group(1) : "2";
+    }
+
+    private static String extractDecimal(String obj, String key) {
+        Matcher m = Pattern.compile("\"" + key + "\":(-?\\d+(?:\\.\\d+)?)").matcher(obj);
+        return m.find() ? m.group(1) : "";
     }
 }

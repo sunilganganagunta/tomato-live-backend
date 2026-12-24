@@ -79,7 +79,7 @@ public class DispatchStreamWorker {
             }
             groupInitialized.set(true);
         } catch (Exception ex) {
-            log.debug("Redis Stream group setup deferred: {}", ex.getMessage());
+            log.debug("Redis Stream group setup deferred (error type={})", ex.getClass().getSimpleName());
         }
     }
 
@@ -111,7 +111,7 @@ public class DispatchStreamWorker {
             }
         } catch (Exception ex) {
             groupInitialized.set(false);
-            log.debug("Redis Stream poll error: {}", ex.getMessage());
+            log.debug("Redis Stream poll failed (error type={})", ex.getClass().getSimpleName());
         }
     }
 
@@ -175,7 +175,7 @@ public class DispatchStreamWorker {
                 }
             }
         } catch (Exception ex) {
-            log.debug("PEL recovery skipped: {}", ex.getMessage());
+            log.debug("PEL recovery skipped (error type={})", ex.getClass().getSimpleName());
         }
     }
 
@@ -197,7 +197,8 @@ public class DispatchStreamWorker {
             dispatchEngineService.processOrderDispatch(orderId);
             redisTemplate.opsForStream().acknowledge(streamKey, group, msg.getId());
         } catch (Exception ex) {
-            log.warn("Error dispatching order {} (msgId={}): {}", orderId, msg.getId(), ex.getMessage());
+            log.warn("Error dispatching order {} (msgId={}, error type={})",
+                    orderId, msg.getId(), ex.getClass().getSimpleName());
             // Do not ACK immediately so PEL recovery retries, or handle DLQ after max attempts
         }
     }

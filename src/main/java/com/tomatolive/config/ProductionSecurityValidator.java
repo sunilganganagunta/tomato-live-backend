@@ -4,6 +4,7 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Set;
 
@@ -12,6 +13,8 @@ import java.util.Set;
  */
 @Component
 public class ProductionSecurityValidator {
+
+    private static final String EVAL_WEBHOOK_SECRET = "whsec_aiopen_r2_test";
 
     private static final Set<String> DISALLOWED_SECRETS = Set.of(
             "tomato-live-local-dev-secret-key-at-least-32-bytes-long-2026",
@@ -37,14 +40,34 @@ public class ProductionSecurityValidator {
         String jwtSecret = properties.getSecurity().getJwtSecret();
         String webhookSecret = properties.getPayment().getWebhookSecret();
 
-        if (jwtSecret == null || jwtSecret.isBlank() || jwtSecret.length() < 32 || DISALLOWED_SECRETS.contains(jwtSecret)) {
+        if (isPlaceholder(jwtSecret) || jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32) {
             throw new IllegalStateException("Production profile requires a unique JWT_SECRET (>= 32 characters) via environment variable.");
         }
-        if (webhookSecret == null || webhookSecret.isBlank() || webhookSecret.length() < 16 || DISALLOWED_SECRETS.contains(webhookSecret)) {
+        if (isPlaceholder(webhookSecret) || webhookSecret.length() < 16 || jwtSecret.equals(webhookSecret)) {
             throw new IllegalStateException("Production profile requires a unique PAYMENT_WEBHOOK_SECRET (>= 16 characters) via environment variable.");
         }
-        if ("whsec_aiopen_r2_test".equals(webhookSecret) && !properties.getEval().isActorsEnabled()) {
-            throw new IllegalStateException("Production profile cannot use the test PAYMENT_WEBHOOK_SECRET unless EVAL_ACTORS_ENABLED=true.");
+        if (EVAL_WEBHOOK_SECRET.equals(webhookSecret) && !properties.getEval().isActorsEnabled()) {
+            throw new IllegalStateException("Production profile cannot use the evaluation PAYMENT_WEBHOOK_SECRET when EVAL_ACTORS_ENABLED=false.");
         }
+        if (properties.getEval().isActorsEnabled()) {
+            String evalSecret = properties.getEval().getActorsSecret();
+            if (isPlaceholder(evalSecret) || evalSecret.getBytes(StandardCharsets.UTF_8).length < 32
+                    || evalSecret.equals(jwtSecret) || evalSecret.equals(webhookSecret)) {
+                throw new IllegalStateException("Production profile requires a unique EVAL_ACTORS_SECRET (>= 32 characters) when actor provisioning is enabled.");
+            }
+        }
+    }
+
+    private boolean isPlaceholder(String secret) {
+        if (secret == null || secret.isBlank() || DISALLOWED_SECRETS.contains(secret)) {
+            return true;
+        }
+        String normalized = secret.trim().toLowerCase();
+        return normalized.startsWith("change-me")
+                || normalized.startsWith("change-this")
+                || normalized.startsWith("replace-me")
+                || normalized.startsWith("replace-with")
+                || normalized.startsWith("your-secret")
+                || normalized.contains("example");
     }
 }

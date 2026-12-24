@@ -1,8 +1,8 @@
 spring:
   datasource:
     url: ${DATABASE_URL}
-    username: ${DATABASE_USERNAME}
-    password: ${DATABASE_PASSWORD}
+    username: ${DATABASE_USERNAME:${DB_USERNAME}}
+    password: ${DATABASE_PASSWORD:${DB_PASSWORD}}
   jpa:
     show-sql: false
   data:
@@ -18,10 +18,13 @@ tomatolive:
     jwt-secret: ${JWT_SECRET}
     jwt-expiration-ms: ${JWT_EXPIRATION_MS:86400000}
   payment:
-    webhook-secret: ${PAYMENT_WEBHOOK_SECRET}
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:${WEBHOOK_SECRET}}
     webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}
   eval:
     actors-enabled: ${EVAL_ACTORS_ENABLED:false}
+    actors-secret: ${EVAL_ACTORS_SECRET:}
+  tracking:
+    secure-cookie: true
 
 management:
   endpoints:

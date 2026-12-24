@@ -3,6 +3,7 @@ package com.tomatolive.support.dto;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.tomatolive.support.domain.DelayCategory;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 import java.util.List;
 import java.util.Map;
@@ -14,7 +15,8 @@ public final class SupportDtos {
 
     public record SupportAskRequest(
             @JsonProperty("order_id") UUID orderId,
-            @NotBlank(message = "question is required") String question
+            @NotBlank(message = "question is required")
+            @Size(max = 1000, message = "question must not exceed 1000 characters") String question
     ) {}
 
     public record DelayClassificationResult(

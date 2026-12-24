@@ -1,0 +1,68 @@
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+  main:
+    allow-bean-definition-overriding: false
+  datasource:
+    url: jdbc:postgresql://testcontainer-required.invalid:1/testcontainer_required
+    username: testcontainer-required
+    password: testcontainer-required
+    driver-class-name: org.postgresql.Driver
+    jndi-name: "false"
+    hikari:
+      jdbc-url: jdbc:postgresql://testcontainer-required.invalid:1/testcontainer_required
+      data-source-class-name: ""
+      data-source-jndi-name: ""
+      connection-timeout: 2000
+      maximum-pool-size: 5
+      minimum-idle: 1
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+  flyway:
+    url: jdbc:postgresql://testcontainer-required.invalid:1/testcontainer_required
+    user: testcontainer-required
+    password: testcontainer-required
+    driver-class-name: org.postgresql.Driver
+    enabled: true
+    clean-disabled: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      url: redis://testcontainer-required.invalid:1/15
+      host: testcontainer-required.invalid
+      port: 1
+      database: 15
+      username: ""
+      password: ""
+      ssl:
+        enabled: false
+      cluster:
+        nodes: []
+      sentinel:
+        nodes: []
+      timeout: 2s
+
+tomatolive:
+  eval:
+    actors-enabled: false
+    actors-secret: ""
+  dispatch:
+    worker-enabled: false
+    stream-key: tomatolive:integration-test:dispatch:orders
+    consumer-group: tomatolive-integration-test-workers
+    dlq-stream-key: tomatolive:integration-test:dispatch:dlq
+  pricing:
+    tax-rate-percent: 0
+    delivery-fee: 0
+  ai:
+    provider: disabled
+    api-key: ""
+    base-url: https://testcontainer-required.invalid/v1
+  rate-limit:
+    enabled: true
+
+ADMIN_EMAIL: ""
+ADMIN_PASSWORD: ""

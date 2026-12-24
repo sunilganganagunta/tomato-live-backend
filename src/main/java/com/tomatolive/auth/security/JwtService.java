@@ -20,7 +20,7 @@ public class JwtService {
 
     public JwtService(TomatoLiveProperties properties) {
         String secret = properties.getSecurity().getJwtSecret();
-        if (secret == null || secret.length() < 32) {
+        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
             throw new IllegalStateException("JWT_SECRET must be at least 32 characters long.");
         }
         this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
@@ -35,6 +35,22 @@ public class JwtService {
                 .claim("actorId", actorId.toString())
                 .claim("email", email)
                 .claim("role", role.name())
+                .issuedAt(now)
+                .expiration(expiry)
+                .signWith(signingKey)
+                .compact();
+    }
+
+    public String generateTrackingToken(AuthenticatedUser user, UUID orderId, long expirationMs) {
+        Date now = new Date();
+        Date expiry = new Date(Math.addExact(now.getTime(), expirationMs));
+        return Jwts.builder()
+                .subject(user.getUserId().toString())
+                .claim("actorId", user.getActorId().toString())
+                .claim("email", user.getEmail())
+                .claim("role", user.getRole().name())
+                .claim("token_use", "tracking")
+                .claim("track_order_id", orderId.toString())
                 .issuedAt(now)
                 .expiration(expiry)
                 .signWith(signingKey)

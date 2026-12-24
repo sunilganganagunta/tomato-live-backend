@@ -51,7 +51,9 @@ services:
       REDIS_PORT: 6379
       JWT_SECRET: ${JWT_SECRET:-tomato-live-local-dev-secret-key-at-least-32-bytes-long-2026}
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
-      EVAL_ACTORS_ENABLED: ${EVAL_ACTORS_ENABLED:-true}
+      EVAL_ACTORS_ENABLED: ${EVAL_ACTORS_ENABLED:-false}
+      EVAL_ACTORS_SECRET: ${EVAL_ACTORS_SECRET:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
       AI_API_KEY: ${AI_API_KEY:-}
 
 volumes:

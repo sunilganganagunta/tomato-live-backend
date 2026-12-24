@@ -58,7 +58,8 @@ public class RiderGeoService {
                     Duration.ofSeconds(ttlSec)
             );
         } catch (Exception ex) {
-            log.warn("Redis GEO update failed for rider {}: {}", riderId, ex.getMessage());
+            log.warn("Redis GEO update failed for rider {} (error type={})",
+                    riderId, ex.getClass().getSimpleName());
         }
     }
 
@@ -67,7 +68,8 @@ public class RiderGeoService {
             redisTemplate.opsForGeo().remove(RIDER_GEO_KEY, riderId.toString());
             redisTemplate.delete(RIDER_SEEN_PREFIX + riderId);
         } catch (Exception ex) {
-            log.warn("Redis GEO remove failed for rider {}: {}", riderId, ex.getMessage());
+            log.warn("Redis GEO remove failed for rider {} (error type={})",
+                    riderId, ex.getClass().getSimpleName());
         }
     }
 
@@ -78,7 +80,8 @@ public class RiderGeoService {
                 return positions.get(0);
             }
         } catch (Exception ex) {
-            log.debug("Redis GEO position lookup failed for rider {}: {}", riderId, ex.getMessage());
+            log.debug("Redis GEO position lookup failed for rider {} (error type={})",
+                    riderId, ex.getClass().getSimpleName());
         }
         return riderRepository.findById(riderId)
                 .filter(r -> r.getCurrentLat() != null && r.getCurrentLng() != null)
@@ -111,7 +114,8 @@ public class RiderGeoService {
                 return candidates;
             }
         } catch (Exception ex) {
-            log.warn("Redis GEO radius query failed, falling back to PostgreSQL: {}", ex.getMessage());
+            log.warn("Redis GEO radius query failed, falling back to PostgreSQL (error type={})",
+                    ex.getClass().getSimpleName());
         }
 
         // Database fallback when Redis is empty or unavailable

@@ -24,5 +24,7 @@ public interface OrderRepository extends JpaRepository<OrderEntity, UUID> {
 
     Page<OrderEntity> findByRestaurantIdOrderByCreatedAtDesc(UUID restaurantId, Pageable pageable);
 
+    Page<OrderEntity> findByAssignedRiderIdOrderByCreatedAtDesc(UUID assignedRiderId, Pageable pageable);
+
     long countByStatusIn(Collection<OrderStatus> statuses);
 }

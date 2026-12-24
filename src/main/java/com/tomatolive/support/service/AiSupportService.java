@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
 import java.util.*;
+import java.util.regex.Pattern;
 
 /**
  * AI Customer Support service that answers order status, rider location, ETA, and delay questions
@@ -29,6 +30,18 @@ import java.util.*;
 public class AiSupportService {
 
     private static final Logger log = LoggerFactory.getLogger(AiSupportService.class);
+    private static final Pattern BEARER_CREDENTIAL =
+            Pattern.compile("(?i)\\bBearer\\s+[^\\s,;]+");
+    private static final Pattern JWT_LIKE =
+            Pattern.compile("\\b[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b");
+    private static final Pattern EMAIL =
+            Pattern.compile("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b");
+    private static final Pattern NAMED_CREDENTIAL =
+            Pattern.compile("(?i)\\b(?:api[_ -]?key|password|secret|token)\\s*[:=]\\s*[^\\s,;]+");
+    private static final Pattern PHONE_NUMBER =
+            Pattern.compile("(?<!\\w)\\+?\\d[\\d(). -]{7,}\\d(?!\\w)");
+    private static final Pattern COORDINATES =
+            Pattern.compile("-?\\d{1,3}\\.\\d{4,}\\s*,\\s*-?\\d{1,3}\\.\\d{4,}");
 
     private final SupportToolsService toolsService;
     private final OrderRepository orderRepository;
@@ -77,16 +90,18 @@ public class AiSupportService {
                 && eta.get("eta_minutes") instanceof Number n) ? n.intValue() : null;
 
         String apiKey = properties.getAi().getApiKey();
-        if (apiKey != null && !apiKey.isBlank()) {
+        if (apiKey != null && !apiKey.isBlank() && !asksForExactLocation(request.question())) {
             try {
-                String llmAnswer = callLlmWithGroundedTools(orderId, request.question(), caller, groundedContext, toolsCalled);
+                String llmAnswer = callLlmWithGroundedTools(
+                        request.question(), toLlmSafeContext(status, eta, delay));
                 if (llmAnswer != null && !llmAnswer.isBlank()) {
                     return new SupportAskResponse(
                             orderId, llmAnswer, "llm_tool_grounded", true, properties.getAi().getModel(),
                             toolsCalled, orderStatus, etaMinutes, delay, groundedContext);
                 }
             } catch (Exception ex) {
-                log.warn("LLM provider unavailable, using deterministic grounded fallback: {}", ex.getMessage());
+                log.warn("LLM provider unavailable, using deterministic grounded fallback ({})",
+                        ex.getClass().getSimpleName());
             }
         }
 
@@ -114,11 +129,8 @@ public class AiSupportService {
                 "order_id is required.");
     }
 
-    private String callLlmWithGroundedTools(UUID orderId,
-                                            String question,
-                                            AuthenticatedUser caller,
-                                            Map<String, Object> groundedContext,
-                                            List<String> toolsCalled) throws Exception {
+    private String callLlmWithGroundedTools(String question,
+                                            Map<String, Object> safeContext) throws Exception {
         String baseUrl = properties.getAi().getBaseUrl();
         String url = baseUrl.endsWith("/") ? baseUrl + "chat/completions" : baseUrl + "/chat/completions";
 
@@ -137,8 +149,9 @@ public class AiSupportService {
                 "messages", List.of(
                         Map.of("role", "system", "content", systemPrompt),
                         Map.of("role", "user", "content",
-                                "Customer question: " + question + "\n\nGrounded backend tool output for order " +
-                                        orderId + ":\n" + objectMapper.writeValueAsString(groundedContext))
+                                "Customer question: " + redactSensitiveQuestion(question)
+                                        + "\n\nGrounded backend facts:\n"
+                                        + objectMapper.writeValueAsString(safeContext))
                 )
         );
 
@@ -156,6 +169,34 @@ public class AiSupportService {
         JsonNode root = objectMapper.readTree(responseJson);
         JsonNode content = root.path("choices").path(0).path("message").path("content");
         return content.isMissingNode() ? null : content.asText();
+    }
+
+    static Map<String, Object> toLlmSafeContext(Map<String, Object> status,
+                                                 Map<String, Object> eta,
+                                                 DelayClassificationResult delay) {
+        Map<String, Object> safe = new LinkedHashMap<>();
+        safe.put("status", status.get("status"));
+        safe.put("payment_status", status.get("payment_status"));
+        safe.put("dispatched", status.get("dispatched"));
+        safe.put("eta_minutes", eta.get("eta_minutes"));
+        safe.put("eta_method", eta.get("method"));
+        safe.put("delay_category", delay.category().name());
+        return safe;
+    }
+
+    private boolean asksForExactLocation(String question) {
+        String normalized = question.toLowerCase(Locale.ROOT);
+        return normalized.contains("where") || normalized.contains("location")
+                || normalized.contains("coordinates") || normalized.contains("gps");
+    }
+
+    static String redactSensitiveQuestion(String question) {
+        String redacted = BEARER_CREDENTIAL.matcher(question).replaceAll("[redacted credential]");
+        redacted = NAMED_CREDENTIAL.matcher(redacted).replaceAll("[redacted credential]");
+        redacted = JWT_LIKE.matcher(redacted).replaceAll("[redacted credential]");
+        redacted = EMAIL.matcher(redacted).replaceAll("[redacted personal data]");
+        redacted = COORDINATES.matcher(redacted).replaceAll("[redacted personal data]");
+        return PHONE_NUMBER.matcher(redacted).replaceAll("[redacted personal data]");
     }
 
     private String buildDeterministicAnswer(String question,

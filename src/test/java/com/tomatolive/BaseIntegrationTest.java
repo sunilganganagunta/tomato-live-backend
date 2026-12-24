@@ -3,6 +3,8 @@ package com.tomatolive;
 import com.tomatolive.auth.domain.RoleEntity;
 import com.tomatolive.auth.domain.RoleName;
 import com.tomatolive.auth.repository.RoleRepository;
+import com.tomatolive.restaurant.domain.MenuItemEntity;
+import com.tomatolive.restaurant.repository.MenuItemRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -19,6 +21,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.http.HttpHeaders;
+
+import java.math.BigDecimal;
+import java.util.UUID;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -34,6 +40,9 @@ import static org.mockito.Mockito.when;
 @ActiveProfiles("test")
 @Import(BaseIntegrationTest.TestHttpConfig.class)
 public abstract class BaseIntegrationTest {
+
+    private static final String EVAL_TEST_SECRET =
+            "test-eval-secret-that-is-long-enough-for-integration-tests";
 
     @TestConfiguration
     static class TestHttpConfig {
@@ -52,6 +61,27 @@ public abstract class BaseIntegrationTest {
 
     @Autowired
     protected RoleRepository roleRepository;
+
+    @Autowired
+    protected MenuItemRepository menuItemRepository;
+
+    protected UUID seedMenuItem(UUID restaurantId, String name, BigDecimal price) {
+        MenuItemEntity item = new MenuItemEntity();
+        item.setId(UUID.randomUUID());
+        item.setRestaurantId(restaurantId);
+        item.setName(name);
+        item.setDescription("");
+        item.setPrice(price);
+        item.setAvailable(true);
+        return menuItemRepository.save(item).getId();
+    }
+
+    protected HttpHeaders evalHeaders() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        headers.set("X-Eval-Secret", EVAL_TEST_SECRET);
+        return headers;
+    }
 
     @SuppressWarnings("unchecked")
     @BeforeEach

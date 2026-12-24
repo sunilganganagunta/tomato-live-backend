@@ -82,3 +82,10 @@ sequenceDiagram
 - **Outbox + Redis Streams Dual Safety:** Every `READY` transition writes a `dispatch_jobs` (`QUEUED`) row inside the same PostgreSQL transaction as the order state update. Even if Redis is temporarily paused or unreachable, `DispatchStreamWorker.recoverAndRetryJobs()` polls `QUEUED`/`EXHAUSTED` jobs from PostgreSQL and dispatches them as soon as Redis recovers.
 - **Pending Entries List (PEL) Recovery:** Unacknowledged Redis Stream messages idle for `>= 15s` (e.g., worker crash mid-execution) are reclaimed via `XCLAIM`.
 - **Graceful Shutdown:** `server.shutdown: graceful` with `30s` drain window lets in-flight HTTP/DB transactions finish cleanly before container exit.
+
+## 5. Security and Privacy Controls
+
+- `/api/eval/actors` is disabled by default in production. When enabled it requires a separate `X-Eval-Secret` and is covered by the per-instance rate limiter.
+- Rate-limit buckets are capped at 10,000 and expire when idle. Forwarded client IPs are considered only when the immediate peer is in the configured `TRUSTED_PROXY_CIDRS` list; the default trust list is empty.
+- Browser EventSource authentication uses a short-lived HttpOnly cookie scoped to one order's tracking path. JWTs in query strings are not accepted, and order ownership is checked before streaming.
+- The webhook verifier checks timestamp freshness and signs the exact raw request bytes. Optional AI provider context excludes address and exact-coordinate fields; exact-location answers use the deterministic local path.

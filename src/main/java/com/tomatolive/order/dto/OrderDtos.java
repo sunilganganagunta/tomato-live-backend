@@ -37,20 +37,15 @@ public final class OrderDtos {
     }
 
     public record OrderItemRequest(
-            @NotBlank(message = "Item name is required")
-            @JsonAlias({"item_name", "name"})
-            String name,
+            @NotNull(message = "menu_item_id is required")
+            @JsonProperty("menu_item_id")
+            @JsonAlias("menuItemId")
+            UUID menuItemId,
 
             @NotNull(message = "Quantity is required")
             @Min(value = 1, message = "Quantity must be at least 1")
             @Max(value = 100, message = "Quantity cannot exceed 100")
-            Integer quantity,
-
-            @NotNull(message = "Unit price is required")
-            @DecimalMin(value = "0.0", message = "Unit price must be non-negative")
-            @JsonProperty("unit_price")
-            @JsonAlias({"unitPrice", "price"})
-            BigDecimal unitPrice
+            Integer quantity
     ) {}
 
     public record CreateOrderRequest(
@@ -59,11 +54,10 @@ public final class OrderDtos {
             @JsonAlias("restaurantId")
             UUID restaurantId,
 
+            @NotEmpty(message = "At least one menu item is required")
+            @Size(max = 50, message = "An order cannot contain more than 50 menu item lines")
             @Valid
             List<OrderItemRequest> items,
-
-            @DecimalMin(value = "0.01", message = "Total must be greater than 0")
-            BigDecimal total,
 
             @NotNull(message = "delivery_lat is required")
             @JsonProperty("delivery_lat")
@@ -92,6 +86,7 @@ public final class OrderDtos {
 
     public record OrderItemResponse(
             UUID id,
+            @JsonProperty("menu_item_id") UUID menuItemId,
             String name,
             int quantity,
             @JsonProperty("unit_price") @JsonSerialize(using = CleanBigDecimalSerializer.class) BigDecimal unitPrice,
@@ -101,6 +96,11 @@ public final class OrderDtos {
     public record OrderResponse(
             UUID id,
             OrderStatus status,
+            @JsonSerialize(using = CleanBigDecimalSerializer.class) BigDecimal subtotal,
+            @JsonProperty("tax_amount")
+            @JsonSerialize(using = CleanBigDecimalSerializer.class) BigDecimal taxAmount,
+            @JsonProperty("delivery_fee")
+            @JsonSerialize(using = CleanBigDecimalSerializer.class) BigDecimal deliveryFee,
             @JsonSerialize(using = CleanBigDecimalSerializer.class) BigDecimal total,
             @JsonProperty("payment_status") PaymentStatus paymentStatus,
             @JsonProperty("customer_id") UUID customerId,

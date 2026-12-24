@@ -25,7 +25,9 @@ import com.tomatolive.order.repository.IdempotencyRecordRepository;
 import com.tomatolive.order.repository.OrderRepository;
 import com.tomatolive.payment.domain.PaymentEntity;
 import com.tomatolive.payment.repository.PaymentRepository;
+import com.tomatolive.restaurant.domain.MenuItemEntity;
 import com.tomatolive.restaurant.domain.RestaurantEntity;
+import com.tomatolive.restaurant.repository.MenuItemRepository;
 import com.tomatolive.restaurant.repository.RestaurantRepository;
 import com.tomatolive.rider.repository.RiderRepository;
 import com.tomatolive.tracking.domain.OrderTrackingEventEntity;
@@ -42,10 +44,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class OrderService {
@@ -53,6 +58,8 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final IdempotencyRecordRepository idempotencyRecordRepository;
     private final RestaurantRepository restaurantRepository;
+    private final MenuItemRepository menuItemRepository;
+    private final OrderPricingService orderPricingService;
     private final CustomerRepository customerRepository;
     private final PaymentRepository paymentRepository;
     private final DispatchJobRepository dispatchJobRepository;
@@ -68,6 +75,8 @@ public class OrderService {
     public OrderService(OrderRepository orderRepository,
                         IdempotencyRecordRepository idempotencyRecordRepository,
                         RestaurantRepository restaurantRepository,
+    MenuItemRepository menuItemRepository,
+    OrderPricingService orderPricingService,
                         CustomerRepository customerRepository,
                         PaymentRepository paymentRepository,
                         DispatchJobRepository dispatchJobRepository,
@@ -82,6 +91,8 @@ public class OrderService {
         this.orderRepository = orderRepository;
         this.idempotencyRecordRepository = idempotencyRecordRepository;
         this.restaurantRepository = restaurantRepository;
+        this.menuItemRepository = menuItemRepository;
+        this.orderPricingService = orderPricingService;
         this.customerRepository = customerRepository;
         this.paymentRepository = paymentRepository;
         this.dispatchJobRepository = dispatchJobRepository;
@@ -168,46 +179,59 @@ public class OrderService {
         order.setEstimatedPrepMinutes(request.estimatedPrepMinutes() != null ? request.estimatedPrepMinutes() : 15);
         order.setIdempotencyKey(idempotencyKey);
 
-        BigDecimal computedTotal = BigDecimal.ZERO;
-        if (request.items() != null && !request.items().isEmpty()) {
-            for (OrderItemRequest itemReq : request.items()) {
-                BigDecimal lineTotal = itemReq.unitPrice()
-                        .multiply(BigDecimal.valueOf(itemReq.quantity()))
-                        .setScale(2, RoundingMode.HALF_UP);
-                OrderItemEntity item = new OrderItemEntity();
-                item.setId(UUID.randomUUID());
-                item.setItemName(itemReq.name().trim());
-                item.setQuantity(itemReq.quantity());
-                item.setUnitPrice(itemReq.unitPrice().setScale(2, RoundingMode.HALF_UP));
-                item.setLineTotal(lineTotal);
-                order.addItem(item);
-                computedTotal = computedTotal.add(lineTotal);
-            }
-            if (request.total() != null && request.total().compareTo(computedTotal) != 0) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "TOTAL_MISMATCH",
-                        "Provided total does not match sum of order items.");
-            }
-        } else if (request.total() != null) {
-            computedTotal = request.total().setScale(2, RoundingMode.HALF_UP);
-            OrderItemEntity item = new OrderItemEntity();
-            item.setId(UUID.randomUUID());
-            item.setItemName("Food Order");
-            item.setQuantity(1);
-            item.setUnitPrice(computedTotal);
-            item.setLineTotal(computedTotal);
-            order.addItem(item);
-        } else {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "EMPTY_ORDER",
-                    "Order must specify at least one item or a positive total.");
+        Set<UUID> requestedMenuItemIds = request.items().stream()
+                .map(OrderItemRequest::menuItemId)
+                .collect(Collectors.toSet());
+        List<MenuItemEntity> availableItems = menuItemRepository
+                .findByRestaurantIdAndIdInAndAvailableTrue(restaurant.getId(), requestedMenuItemIds);
+        Map<UUID, MenuItemEntity> itemsById = availableItems.stream()
+                .collect(Collectors.toMap(MenuItemEntity::getId, Function.identity()));
+        if (itemsById.size() != requestedMenuItemIds.size()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MENU_ITEMS",
+                    "One or more menu items are unavailable or do not belong to the selected restaurant.");
         }
 
-        order.setTotal(computedTotal);
+        BigDecimal subtotal = BigDecimal.ZERO;
+        for (OrderItemRequest itemReq : request.items()) {
+            MenuItemEntity menuItem = itemsById.get(itemReq.menuItemId());
+            BigDecimal unitPrice = menuItem.getPrice();
+            BigDecimal lineTotal;
+            try {
+                lineTotal = OrderPricingService.normalize(
+                        unitPrice.multiply(BigDecimal.valueOf(itemReq.quantity())));
+                subtotal = OrderPricingService.normalize(subtotal.add(lineTotal));
+            } catch (IllegalArgumentException ex) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "ORDER_AMOUNT_TOO_LARGE",
+                        "Order amount exceeds the supported range.");
+            }
+
+            OrderItemEntity item = new OrderItemEntity();
+            item.setId(UUID.randomUUID());
+            item.setMenuItemId(menuItem.getId());
+            item.setItemName(menuItem.getName());
+            item.setQuantity(itemReq.quantity());
+            item.setUnitPrice(unitPrice);
+            item.setLineTotal(lineTotal);
+            order.addItem(item);
+        }
+
+        OrderPricingService.PriceBreakdown pricing;
+        try {
+            pricing = orderPricingService.calculate(subtotal);
+        } catch (IllegalArgumentException ex) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ORDER_AMOUNT_TOO_LARGE",
+                    "Order amount exceeds the supported range.");
+        }
+        order.setSubtotal(pricing.subtotal());
+        order.setTaxAmount(pricing.taxAmount());
+        order.setDeliveryFee(pricing.deliveryFee());
+        order.setTotal(pricing.total());
         orderRepository.save(order);
 
         PaymentEntity payment = new PaymentEntity();
         payment.setId(UUID.randomUUID());
         payment.setOrderId(order.getId());
-        payment.setAmount(computedTotal);
+        payment.setAmount(pricing.total());
         payment.setStatus(PaymentStatus.PENDING);
         paymentRepository.save(payment);
 
@@ -311,8 +335,8 @@ public class OrderService {
                     .map(this::toResponse);
             case RESTAURANT -> orderRepository.findByRestaurantIdOrderByCreatedAtDesc(caller.getActorId(), pageable)
                     .map(this::toResponse);
-            case RIDER -> throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
-                    "Use /api/riders/{id}/offers to inspect available rider offers.");
+            case RIDER -> orderRepository.findByAssignedRiderIdOrderByCreatedAtDesc(caller.getActorId(), pageable)
+                    .map(this::toResponse);
         };
     }
 
@@ -407,11 +431,15 @@ public class OrderService {
 
     public OrderResponse toResponse(OrderEntity order) {
         List<OrderItemResponse> itemResponses = order.getItems().stream()
-                .map(i -> new OrderItemResponse(i.getId(), i.getItemName(), i.getQuantity(), i.getUnitPrice(), i.getLineTotal()))
+                .map(i -> new OrderItemResponse(i.getId(), i.getMenuItemId(), i.getItemName(),
+                        i.getQuantity(), i.getUnitPrice(), i.getLineTotal()))
                 .toList();
         return new OrderResponse(
                 order.getId(),
                 order.getStatus(),
+                order.getSubtotal(),
+                order.getTaxAmount(),
+                order.getDeliveryFee(),
                 order.getTotal(),
                 order.getPaymentStatus(),
                 order.getCustomerId(),

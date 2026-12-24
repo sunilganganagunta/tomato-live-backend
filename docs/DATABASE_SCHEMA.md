@@ -2,6 +2,8 @@
 
 Managed by **Flyway** (`src/main/resources/db/migration/V1__init_schema.sql`) on **PostgreSQL 16 + PostGIS 3.4**. Hibernate runs with `ddl-auto: validate` so schema drift is caught immediately on startup.
 
+This describes the migration and configured local Compose versions. The latest audit did not start a database, so migration success and the live table/index state were not verified in this run.
+
 ## ER Diagram
 
 ```mermaid

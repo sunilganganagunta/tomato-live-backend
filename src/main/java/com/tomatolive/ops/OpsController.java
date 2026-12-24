@@ -5,6 +5,7 @@ import com.tomatolive.order.domain.OrderStatus;
 import com.tomatolive.order.repository.OrderRepository;
 import com.tomatolive.rider.repository.RiderRepository;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
@@ -24,6 +25,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/ops")
 @Tag(name = "Operations", description = "Operational metrics and dispatch health visibility")
+@SecurityRequirement(name = "bearerAuth")
 public class OpsController {
 
     private final OrderRepository orderRepository;
@@ -55,6 +57,27 @@ public class OpsController {
         result.put("demand_to_rider_ratio", Math.round(demandRatio * 100.0) / 100.0);
         result.put("surge_active", demandRatio >= properties.getDispatch().getSurgeDemandRatioThreshold());
         result.put("timestamp", Instant.now().toString());
+        return ResponseEntity.ok(result);
+    }
+
+    @GetMapping("/riders")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "List rider statuses and coordinates for operations monitoring (ADMIN only)")
+    public ResponseEntity<List<Map<String, Object>>> riders() {
+        List<Map<String, Object>> result = riderRepository.findAll().stream()
+                .map(r -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", r.getId());
+                    m.put("name", r.getName());
+                    m.put("online", r.isOnline());
+                    m.put("capacity", r.getCapacity());
+                    m.put("active_order_count", r.getActiveOrderCount());
+                    m.put("last_seen_at", r.getLastSeenAt());
+                    m.put("current_lat", r.getCurrentLat());
+                    m.put("current_lng", r.getCurrentLng());
+                    return m;
+                })
+                .toList();
         return ResponseEntity.ok(result);
     }
 

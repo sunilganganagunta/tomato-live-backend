@@ -13,6 +13,7 @@ import concurrent.futures
 import hashlib
 import hmac
 import json
+import os
 import random
 import statistics
 import time
@@ -55,7 +56,10 @@ def main():
     parser.add_argument("--riders", type=int, default=100, help="Number of riders to simulate")
     parser.add_argument("--restaurants", type=int, default=10, help="Number of restaurants")
     parser.add_argument("--capacity", type=int, default=2, help="Rider capacity")
+    parser.add_argument("--lat", type=float, default=12.9716, help="Center latitude for simulated city")
+    parser.add_argument("--lng", type=float, default=77.5946, help="Center longitude for simulated city")
     parser.add_argument("--webhook-secret", default="whsec_aiopen_r2_test", help="Payment webhook HMAC secret")
+    parser.add_argument("--eval-secret", default=os.environ.get("EVAL_ACTORS_SECRET", ""), help="X-Eval-Secret header for /api/eval/actors")
     parser.add_argument("--stress", action="store_true", help="Run 300 orders over 120 seconds stress mode")
     args = parser.parse_args()
 
@@ -68,13 +72,14 @@ def main():
 
     base = args.base_url.rstrip("/")
     print(f"[1/4] Provisioning {args.riders} riders, {args.restaurants} restaurants, {args.orders} customers via /api/eval/actors...")
+    eval_headers = {"X-Eval-Secret": args.eval_secret} if args.eval_secret else {}
     status, actors = http_json(f"{base}/api/eval/actors", "POST", {
         "riders": args.riders,
         "restaurants": args.restaurants,
         "customers": min(args.orders, 200),
-        "near": {"lat": 12.9716, "lng": 77.5946},
+        "near": {"lat": args.lat, "lng": args.lng},
         "rider_capacity": args.capacity,
-    })
+    }, eval_headers)
     if status not in (200, 201):
         raise RuntimeError(f"Failed to provision eval actors: {status} {actors}")
 
@@ -82,6 +87,18 @@ def main():
     restaurants = actors["restaurants"]
     customers = actors["customers"]
     print(f"      Provisioned {len(riders)} riders, {len(restaurants)} restaurants, {len(customers)} customers.")
+
+    menu_item_by_restaurant = {}
+    for restaurant in restaurants:
+        menu_status, menu_item = http_json(
+            f"{base}/api/restaurants/{restaurant['id']}/menu",
+            "POST",
+            {"name": "Combo Meal", "description": "Load simulator item", "price": 250, "available": True},
+            {"Authorization": f"Bearer {restaurant['token']}"},
+        )
+        if menu_status != 201:
+            raise RuntimeError(f"Failed to create menu item for restaurant {restaurant['id']}: {menu_status} {menu_item}")
+        menu_item_by_restaurant[restaurant["id"]] = menu_item["id"]
 
     metrics_lock = Lock()
     latencies_ms = []
@@ -95,8 +112,8 @@ def main():
     stop_flag = {"stop": False}
 
     def rider_worker(rider):
-        lat = 12.9716 + random.uniform(-0.01, 0.01)
-        lng = 77.5946 + random.uniform(-0.01, 0.01)
+        lat = args.lat + random.uniform(-0.01, 0.01)
+        lng = args.lng + random.uniform(-0.01, 0.01)
         headers = {"Authorization": f"Bearer {rider['token']}"}
         while not stop_flag["stop"]:
             # 1. Move rider slightly and ping location
@@ -148,9 +165,9 @@ def main():
         }
         st, obody = http_json(f"{base}/api/orders", "POST", {
             "restaurant_id": rest["id"],
-            "items": [{"name": "Combo Meal", "quantity": 1, "unit_price": 250}],
-            "delivery_lat": 12.975 + random.uniform(-0.01, 0.01),
-            "delivery_lng": 77.598 + random.uniform(-0.01, 0.01),
+            "items": [{"menu_item_id": menu_item_by_restaurant[rest["id"]], "quantity": 1}],
+            "delivery_lat": args.lat + random.uniform(-0.01, 0.01),
+            "delivery_lng": args.lng + random.uniform(-0.01, 0.01),
         }, c_headers)
         if st not in (200, 201):
             with metrics_lock:
@@ -162,7 +179,7 @@ def main():
         pay_payload = json.dumps({
             "id": f"evt_sim_{uuid.uuid4()}",
             "type": "payment.succeeded",
-            "data": {"order_id": oid, "amount": 250},
+            "data": {"order_id": oid, "amount": obody["total"]},
         })
         sig = sign_webhook(args.webhook_secret, pay_payload)
         req = urllib.request.Request(
@@ -192,8 +209,8 @@ def main():
                 failed_orders += 1
 
     print(f"[2/4] Starting {len(riders)} rider threads...")
-    rider_pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(len(riders), 50))
-    rider_futures = [rider_pool.submit(rider_worker, r) for r in riders[:50]]
+    rider_pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(len(riders), 100))
+    rider_futures = [rider_pool.submit(rider_worker, r) for r in riders]
 
     print(f"[3/4] Creating and dispatching {args.orders} orders (stress={args.stress})...")
     start_time = time.time()
@@ -207,10 +224,13 @@ def main():
     concurrent.futures.wait(order_futures)
     order_pool.shutdown()
 
-    # Allow background workers up to 15s to finish remaining offers
-    time.sleep(10)
+    # Allow background workers and rider polls up to 35s to finish remaining offers cleanly
+    drain_deadline = time.time() + 35.0
+    target_orders = args.orders - failed_orders
+    while time.time() < drain_deadline and len(assigned_orders) < target_orders:
+        time.sleep(1.0)
     stop_flag["stop"] = True
-    concurrent.futures.wait(rider_futures, timeout=10)
+    concurrent.futures.wait(rider_futures, timeout=15)
     rider_pool.shutdown(wait=False)
     elapsed = time.time() - start_time
 
@@ -224,7 +244,10 @@ def main():
     print(f"Duplicate assignments      : {duplicate_assignments}")
     print(f"Rider capacity violations  : {capacity_violations}")
     if latencies_ms:
+        sorted_lat = sorted(latencies_ms)
+        p95_idx = min(len(sorted_lat) - 1, max(0, int(0.95 * (len(sorted_lat) - 1))))
         print(f"Avg dispatch latency       : {statistics.mean(latencies_ms):.1f} ms")
+        print(f"P95 dispatch latency       : {sorted_lat[p95_idx]:.1f} ms")
         print(f"Max dispatch latency       : {max(latencies_ms):.1f} ms")
     else:
         print("Avg dispatch latency       : N/A")

@@ -1,213 +1,289 @@
-# Tomato Live — 20-Minute Technical Walkthrough & Interview Guide
+# Tomato Live - 20-Minute Technical Walkthrough
 
----
+This walkthrough is grounded in the inspected source and current test report. It does not claim that a public deployment, real PostgreSQL/PostGIS, Redis 7.4, or an external LLM provider was verified. Adjust the script to describe your own contribution honestly: say "the project implements" for code you did not personally write.
 
-## Part 1: 20-Minute Presentation Script
+## 0:00-1:00 - Introduction and problem
 
-### Minute 0–2: Project Overview
-- **Problem**: Tomato Live handles the hardest part of food delivery — reliable order lifecycles, 5-second rider GPS tracking, race-free concurrent rider dispatch, live SSE updates, and grounded AI support.
-- **Why Modular Monolith**: Instead of premature microservices (network hops, distributed transactions, multi-repo deployment), we built **one Spring Boot 3 deployable** with strict package boundaries (`auth`, `order`, `payment`, `rider`, `dispatch`, `tracking`, `support`, `ops`) and **independent background workers** (`DispatchStreamWorker`, `OfferTimeoutWorker`, `RiderOfflineSweepJob`).
+### Simple explanation
 
-### Minute 2–5: API, Security & Idempotency
-- **JWT & 4 Roles**: `JwtAuthenticationFilter` validates stateless HS256 JWTs carrying `userId`, `actorId`, and `role` (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`). Every endpoint validates ownership (e.g., Customer A cannot read or track Customer B's order).
-- **Order Creation & Idempotency**: `POST /api/orders` requires `Idempotency-Key`. `OrderService` hashes the request (`SHA-256`) and stores an `idempotency_records` row protected by `UNIQUE (customer_id, idempotency_key)`. Concurrent duplicate requests catch `DataIntegrityViolationException` and return the original order; reusing a key with a modified payload returns `409 IDEMPOTENCY_CONFLICT`.
-- **State Machine**: `OrderStateMachine` enforces `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED`. Restaurants cannot accept before `paymentStatus == PAID`.
+A food-delivery backend has to keep orders correct while restaurants, customers, and riders make requests at the same time. It also needs to find nearby riders, track locations, and explain delays without exposing another customer's data.
 
-### Minute 5–9: Asynchronous Dispatch Engine
-- **Why Async**: When a restaurant marks an order `READY`, `OrderService` saves a `dispatch_jobs` outbox row (`QUEUED`) and returns HTTP `200` immediately. After DB commit (`@TransactionalEventListener(AFTER_COMMIT)`), `DispatchQueuePublisher` pushes `{orderId}` to Redis Stream `tomatolive:dispatch:orders`.
-- **Selecting a Rider**: `DispatchStreamWorker` reads from consumer group `dispatch-workers`, calls `RiderGeoService.findNearestRiders(...)`, filters out offline/busy/at-capacity/previously-excluded riders, checks batch compatibility (**Bonus 1**) and surge scoring (**Bonus 2**), and creates a 30-second `PENDING` offer.
-- **Concurrency Safety**: PostgreSQL is the final authority:
-  - `OfferManagementService.acceptOffer` locks `rider_offers`, `orders`, and `riders` rows (`FOR UPDATE`).
-  - `RiderRepository.tryReserveCapacity` atomically increments `active_order_count` only when `active_order_count < capacity`.
-  - Partial unique index `uq_active_assignment_per_order` prevents any order from ever having two active riders.
+### Technical explanation
 
-### Minute 9–12: Offer Management & Fault Tolerance
-- **30-Second Timeout**: `OfferTimeoutWorker` polls every 1s using `FOR UPDATE SKIP LOCKED`, marks expired offers `EXPIRED`, and re-queues the order for the next rider.
-- **Timeout vs. Acceptance Race**: Because both `acceptOffer` and `OfferTimeoutWorker` lock the same `rider_offers` row (`FOR UPDATE`), they serialize cleanly. Late acceptance throws `409 OFFER_EXPIRED`.
-- **Worker Crash Recovery**: Redis Streams keeps unacknowledged messages in the Pending Entries List (PEL); `DispatchStreamWorker.recoverAndRetryJobs` reclaims idle PEL entries after 15s and retries DB outbox `QUEUED`/`EXHAUSTED` jobs.
+Tomato Live is a food-delivery backend project. The main challenge is coordinating orders and moving riders safely; this walkthrough will show the code design and the limits of what has been run.
 
-### Minute 12–15: Rider Location, Redis GEO & SSE Live Tracking
-- **5-Second Pings**: `POST /api/riders/{id}/location` validates lat/lng and rejects out-of-order timestamps, updates Redis GEO (`O(log N)`), and only writes `rider_locations` history every 60s or 250m moved.
-- **60-Second Offline Rule**: `RiderOfflineSweepJob` removes riders silent for >60s from Redis GEO and sets `online = false`.
-- **SSE & ETA**: `GET /api/orders/{id}/track` opens an `SseEmitter`, verifies ownership, sends initial `order_status` + `rider_location` + `eta_update`, and streams live updates whenever the rider moves or status changes.
+### Source files
 
-### Minute 15–17: Payment Webhook & AI Customer Support
-- **Webhook**: `POST /api/payments/webhook` reads exact raw `byte[]` body, verifies `HMAC-SHA256(secret, "<t>.<body>")` with constant-time compare, enforces 300s timestamp window, validates amount, and prevents replay using unique `event_id`.
-- **AI Support**: `POST /api/support/ask` calls 6 authorized tools (`SupportToolsService`) and `DelayClassificationService` to diagnose real causes (`NO_RIDER_AVAILABLE`, `RESTAURANT_PREPARATION_DELAY`, etc.) with evidence and deterministic fallback if no LLM key is set.
+- [pom.xml](../pom.xml): Java 25, Spring Boot 3.5.16, dependencies.
+- [application.yml](../src/main/resources/application.yml): runtime defaults.
+- [ARCHITECTURE.md](../ARCHITECTURE.md): module and request-flow description.
 
-### Minute 17–20: Testing, Simulator & Deployment
-- Show `DispatchRaceIntegrationTest` (including 100 riders + 300 concurrent orders with 0 double assignments & 0 capacity violations).
-- Explain `scripts/simulate-load.py` / `scripts/LoadSimulator.java`, `Dockerfile`, `docker-compose.yml`, and `/docs` Swagger UI.
+### Speaking script
 
----
+> "Tomato Live is a backend for reliable food-order dispatch and tracking. The problem is not only saving an order: multiple requests can arrive at once, riders move, and customers need accurate updates. The design keeps durable business state in PostgreSQL and uses Redis for fast location search and queued work. The project is organized as one Spring Boot service with modules, rather than many services that would need distributed transactions."
 
-## Part 2: 30 Technical Interview Questions & Answers
+### Demo
 
-### 1. How do you prevent two riders from receiving/accepting the same order?
-- **Simple**: Only one rider receives an offer at a time, and when accepting, the database locks the order and has a unique rule allowing only one active assignment per order.
-- **Technical**: `DispatchEngineService` enforces one `PENDING` offer per order (`uq_rider_offers_one_pending_per_order`). In `OfferManagementService.acceptOffer`, PostgreSQL row locks (`SELECT ... FOR UPDATE`) on `rider_offers` and `orders` serialize competing threads, and `uq_active_assignment_per_order` (`UNIQUE (order_id) WHERE active = TRUE`) rejects any second active assignment at the database level.
-- **File**: `com.tomatolive.dispatch.service.OfferManagementService` (`acceptOffer`), `V1__init_schema.sql`.
-```java
-OrderEntity order = orderRepository.findByIdForUpdate(offer.getOrderId()).orElseThrow(...);
-if (order.getAssignedRiderId() != null || riderAssignmentRepository.findByOrderIdAndActiveTrue(order.getId()).isPresent()) {
-    throw new ApiException(HttpStatus.CONFLICT, "ORDER_ALREADY_ASSIGNED", ...);
-}
-```
+Show the architecture diagram. State whether the demo is local or public. No public backend URL has been verified, so do not call it live.
 
-### 2. What happens if a rider accepts after 30 seconds?
-- **Simple**: The system rejects the late click with a conflict error and automatically offers the order to the next nearby rider.
-- **Technical**: `acceptOffer` locks the `rider_offers` row (`FOR UPDATE`) and checks `offer.getExpiresAt().isAfter(now)`. If expired, it updates the offer to `EXPIRED` (using `noRollbackFor = OfferExpiredException.class` so the status change persists), re-enqueues the order, and throws `409 OFFER_EXPIRED`.
-- **File**: `com.tomatolive.dispatch.service.OfferManagementService`, `OfferTimeoutWorker`.
-```java
-if (offer.getStatus() == OfferStatus.EXPIRED || (offer.getStatus() == OfferStatus.PENDING && !offer.getExpiresAt().isAfter(now))) {
-    offer.setStatus(OfferStatus.EXPIRED);
-    ...
-    throw new OfferExpiredException("Offer has expired and can no longer be accepted.");
-}
-```
+### Likely question
 
-### 3. How do you prevent two orders from exceeding rider capacity?
-- **Simple**: We reserve capacity with a conditional database update (`active_order_count < capacity`) plus a database check constraint so it can never go over the limit.
-- **Technical**: `RiderRepository.tryReserveCapacity` runs an atomic SQL `UPDATE riders SET active_order_count = active_order_count + 1 WHERE id = :riderId AND active_order_count < capacity`. If `0` rows are affected, `acceptOffer` aborts with `409 RIDER_CAPACITY_EXCEEDED`. PostgreSQL also enforces `CHECK (active_order_count >= 0 AND active_order_count <= capacity)`.
-- **File**: `com.tomatolive.rider.repository.RiderRepository`.
-```java
-int reserved = riderRepository.tryReserveCapacity(riderId, now);
-if (reserved == 0) {
-    throw new ApiException(HttpStatus.CONFLICT, "RIDER_CAPACITY_EXCEEDED", ...);
-}
-```
+**Why a modular monolith?**
+It keeps deployment and transactions simpler for a student-scale project while preserving package boundaries. A later split should be based on measured scaling or ownership needs, not assumed in advance.
 
-### 4. Why is dispatch asynchronous?
-- **Simple**: Marking food `READY` shouldn't wait for rider search or retries; the restaurant gets an instant response while a background worker finds the rider.
-- **Technical**: `OrderService.updateOrderStatus` commits `READY` + a `dispatch_jobs` outbox record and returns `200 OK` immediately. `@TransactionalEventListener(phase = AFTER_COMMIT)` in `DispatchQueuePublisher` pushes the job to Redis Streams without blocking Tomcat HTTP threads.
-- **File**: `com.tomatolive.dispatch.service.DispatchQueuePublisher`.
+## 1:00-4:00 - Architecture and technology stack
 
-### 5. Why use Redis GEO?
-- **Simple**: Redis keeps every rider's latest GPS point in memory so finding the nearest riders takes milliseconds instead of scanning database tables.
-- **Technical**: `GEOADD` and `GEORADIUS` operate on sorted-set geohashes in `O(log N + M)` time inside Redis RAM, easily sustaining 5-second location pings from thousands of riders.
-- **File**: `com.tomatolive.rider.service.RiderGeoService`.
+### Simple explanation
 
-### 6. Why use PostgreSQL transactions as the final authority?
-- **Simple**: Cache/Redis state can lag or expire, whereas PostgreSQL transactions and unique constraints guarantee we never double-assign an order or overbook a rider.
-- **Technical**: Redis locks are susceptible to GC pauses and split-brain; PostgreSQL ACID transactions with `FOR UPDATE` row locks, `CHECK` constraints, and partial unique indexes provide strict serializability for assignments and capacity.
-- **File**: `V1__init_schema.sql`, `OfferManagementService`.
+The API checks who is calling, sends work to the matching service, saves important changes in the database, and uses Redis for information that needs to be found quickly.
 
-### 7. How do you handle duplicate queue events?
-- **Simple**: Before sending an offer, the worker checks if the order already has a pending offer or an assigned rider, and safely skips duplicates.
-- **Technical**: `DispatchEngineService.processOrderDispatch` locks the order and checks `order.getStatus() == READY`, `order.getAssignedRiderId() == null`, and `riderOfferRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)` before creating any offer, plus partial unique index `uq_rider_offers_one_pending_per_order`.
-- **File**: `com.tomatolive.dispatch.service.DispatchEngineService`.
+### Technical explanation
 
-### 8. What happens if a worker crashes?
-- **Simple**: Another worker reclaims unfinished messages from Redis after 15 seconds, and our database outbox table ensures no ready order is ever forgotten.
-- **Technical**: `DispatchStreamWorker.recoverAndRetryJobs` calls Redis `XPENDING`/`XCLAIM` for messages idle >= 15s and polls `dispatch_jobs` (`QUEUED`/`EXHAUSTED`) using `FOR UPDATE SKIP LOCKED`.
-- **File**: `com.tomatolive.dispatch.service.DispatchStreamWorker`.
+The flow is HTTP controller -> service -> repository. Spring Security authenticates JWTs, and service methods check roles and resource ownership. Flyway owns schema creation; Hibernate validates mappings. When an order becomes ready, a database dispatch job is committed before an after-commit event publishes to Redis Streams.
 
-### 9. How do you detect offline riders?
-- **Simple**: Every GPS ping refreshes a timestamp; if 60 seconds pass without a ping, a scheduled sweep marks the rider offline and removes them from dispatch search.
-- **Technical**: `RiderLocationService` sets `lastSeenAt` and a Redis TTL key. `RiderOfflineSweepJob` runs every 10s to mark stale riders `online = false` and `ZREM` them from `tomatolive:riders:geo`. `DispatchEngineService` also filters by `lastSeenAt >= now - 60s` in real time.
-- **File**: `com.tomatolive.rider.service.RiderOfflineSweepJob`.
+### Source files
 
-### 10. How do you calculate ETA?
-- **Simple**: We compute straight-line distance from rider to restaurant to customer (or rider to customer after pickup), divide by average speed, and add remaining prep time and a small surge buffer if busy.
-- **Technical**: `EtaCalculationService` uses Haversine distance (`GeoUtils.haversineKm`), configurable `TRACKING_AVG_SPEED_KMH` (`25 km/h`), remaining kitchen prep time before `READY`, and a `1.15x` multiplier when active demand ratio exceeds `SURGE_DEMAND_RATIO_THRESHOLD`.
-- **File**: `com.tomatolive.tracking.service.EtaCalculationService`.
+- [SecurityConfig.java](../src/main/java/com/tomatolive/auth/security/SecurityConfig.java)
+- [OrderController.java](../src/main/java/com/tomatolive/order/controller/OrderController.java)
+- [OrderService.java](../src/main/java/com/tomatolive/order/service/OrderService.java)
+- [V1__init_schema.sql](../src/main/resources/db/migration/V1__init_schema.sql)
+- [DispatchQueuePublisher.java](../src/main/java/com/tomatolive/dispatch/service/DispatchQueuePublisher.java)
 
-### 11. How do you prevent webhook replay attacks?
-- **Simple**: Every webhook has a signed timestamp (must be within 5 minutes) and a unique event ID stored in the database so it cannot be replayed or altered.
-- **Technical**: `PaymentWebhookService` checks `|now - t| <= 300s`, verifies `HMAC-SHA256(secret, t + "." + rawBody)` with constant-time comparison, and stores `event_id` with a `UNIQUE` constraint and SHA-256 payload hash in `payment_webhook_events`.
-- **File**: `com.tomatolive.payment.service.PaymentWebhookService`.
+### Speaking script
 
-### 12. How does the AI know the actual order status?
-- **Simple**: It never guesses—every question first runs real backend functions that query the database and Redis for that customer's order.
-- **Technical**: `AiSupportService` invokes 6 authorized methods on `SupportToolsService` (`getOrderDetails`, `getOrderStatus`, `getRiderLocation`, `getOrderETA`, `getOrderTimeline`, `classifyDelayReason`) and falls back to a deterministic template if `AI_API_KEY` is absent or fails.
-- **File**: `com.tomatolive.support.service.AiSupportService`, `SupportToolsService`.
+> "A request enters through a controller, but the controller does not make the business decision by itself. The service checks ownership and business rules, and repositories persist the result. PostgreSQL is authoritative for order state. Redis is an accelerator and queue, not the only copy of a ready order. The transaction commits first, and then the dispatch event is published."
 
-### 13. How would you scale location writes?
-- **Simple**: We keep 5-second pings in Redis RAM and only write to PostgreSQL history once a minute or when the rider moves 250 meters.
-- **Technical**: `RiderLocationService.persistHistorySelectively` throttles `rider_locations` inserts, eliminating write amplification while Redis GEO absorbs high-frequency updates.
-- **File**: `com.tomatolive.rider.service.RiderLocationService`.
+### Demo
 
-### 14. How would you handle 100 riders and 300 orders concurrently?
-- **Simple**: Redis Streams distributes the 300 orders across worker threads, Redis GEO ranks riders quickly, and PostgreSQL row locks ensure zero double assignments or capacity breaches.
-- **Technical**: Verified in `DispatchRaceIntegrationTest#hundredRidersAndThreeHundredOrdersConcurrentDispatchHasZeroDoubleAssignmentsOrCapacityViolations`: 300 orders dispatched and accepted across 20 concurrent threads yielded `0` duplicate assignments and `0` capacity violations.
-- **File**: `src/test/java/com/tomatolive/DispatchRaceIntegrationTest.java`.
+Open `/docs` and `/v3/api-docs` only if a running service actually responds. Otherwise show the source-level endpoint documentation and say runtime verification is pending.
 
-### 15. Why read the raw `byte[]` body in the payment webhook controller?
-- **Simple**: Even adding a single space when re-formatting JSON changes the HMAC signature, so we verify against the exact bytes received.
-- **Technical**: `@RequestBody byte[] rawBody` preserves exact byte ordering and whitespace before Jackson deserialization.
-- **File**: `com.tomatolive.payment.controller.PaymentWebhookController`.
+### Likely question
 
-### 16. Why use constant-time comparison for webhook signatures?
-- **Simple**: Normal string comparison stops at the first wrong character, which leaks timing clues to attackers; constant-time comparison always checks all bytes.
-- **Technical**: `HashUtils.constantTimeEquals` wraps `MessageDigest.isEqual(...)` to prevent timing side-channel attacks.
-- **File**: `com.tomatolive.common.util.HashUtils`.
+**What if Redis is down just after the order is ready?**
+The order and dispatch job are committed to PostgreSQL first. The worker's recovery loop can retry queued database jobs. This recovery path still needs verification against real services.
 
-### 17. Why use `@TransactionalEventListener(phase = AFTER_COMMIT)` for publishing to Redis Streams?
-- **Simple**: If we pushed to Redis before PostgreSQL finished committing, the worker might wake up and not see the `READY` order yet.
-- **Technical**: `AFTER_COMMIT` guarantees the `OrderEntity` (`READY`) and `DispatchJobEntity` (`QUEUED`) are durable and visible to worker connections before the stream message is emitted.
-- **File**: `com.tomatolive.dispatch.service.DispatchQueuePublisher`.
+## 4:00-7:00 - Authentication and order creation
 
-### 18. How does `Idempotency-Key` work under concurrent duplicate requests?
-- **Simple**: The database has a unique constraint per customer + key, so if two identical requests race, the second one catches the duplicate error and returns the first request's saved response.
-- **Technical**: `OrderService.createOrder` executes in `PROPAGATION_REQUIRES_NEW`, catches `DataIntegrityViolationException` on `uq_idempotency_customer_key`, verifies the SHA-256 `requestHash`, and replays the stored `OrderResponse` (or returns `409` on payload mismatch).
-- **File**: `com.tomatolive.order.service.OrderService`.
+### Simple explanation
 
-### 19. How do you prevent one customer from seeing another customer's SSE tracking stream?
-- **Simple**: Before opening the SSE stream, we check the customer ID inside their JWT token against the order's customer ID.
-- **Technical**: `LiveTrackingService.subscribe` enforces `caller.getRole() == ADMIN || order.getCustomerId().equals(caller.getActorId())`, throwing `403 FORBIDDEN` otherwise, and stores emitters in a `ConcurrentHashMap<UUID, CopyOnWriteArrayList<SseEmitter>>` keyed strictly by `orderId`.
-- **File**: `com.tomatolive.tracking.service.LiveTrackingService`.
+JWT authentication identifies the caller and its role. Order creation then checks the caller is a customer and uses an idempotency key so a retry does not create a duplicate order.
 
-### 20. Why did Spring Security need `DispatcherType.ASYNC` permitted for SSE?
-- **Simple**: SSE finishes on a background thread, and without allowing async dispatches Spring Security blocks the final response close.
-- **Technical**: Spring Security 6's `AuthorizationFilter` evaluates `DispatcherType.ASYNC` by default; permitting `DispatcherType.ASYNC` and `DispatcherType.ERROR` in `SecurityConfig` allows `SseEmitter.complete()` to flush cleanly after the initial request was already authenticated.
-- **File**: `com.tomatolive.auth.security.SecurityConfig`.
+### Technical explanation and method walkthrough
 
-### 21. Why did `@Modifying(clearAutomatically = true)` cause a bug in `OrderService` and how did you fix it?
-- **Simple**: Clearing Hibernate's session mid-transaction detached the order before its items were read; removing `clearAutomatically` kept it attached.
-- **Technical**: `RiderRepository.releaseCapacity` previously cleared the `EntityManager`, detaching `OrderEntity` before `toResponse()` accessed lazy `items`. Switching to `@Modifying(flushAutomatically = true)` preserves session continuity.
-- **File**: `com.tomatolive.rider.repository.RiderRepository`.
+Authentication and order creation flow:
 
-### 22. How does `FOR UPDATE SKIP LOCKED` help workers scale?
-- **Simple**: If multiple workers check expired offers at the same time, each worker skips rows already locked by another worker instead of waiting.
-- **Technical**: `RiderOfferRepository.findExpiredPendingOffersForUpdate` uses `@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2")`, which Hibernate 6 translates to PostgreSQL `FOR UPDATE SKIP LOCKED`.
-- **File**: `com.tomatolive.dispatch.repository.RiderOfferRepository`.
+1. `AuthService` verifies credentials and uses BCrypt for passwords.
+2. `JwtService` creates a signed token containing the actor and role claims.
+3. `JwtAuthenticationFilter` validates the token on each protected request; `SecurityConfig` enforces authentication and roles.
+4. `OrderService.createOrder` checks the customer role and validates the restaurant and order details.
+5. It requires `Idempotency-Key`, hashes the request, and either returns the stored result for an identical retry or rejects a changed payload with `409`.
+6. A database uniqueness constraint protects the idempotency record if two requests race.
 
-### 23. How does your delay classifier avoid guessing?
-- **Simple**: It inspects actual timestamps—payment time, prep time, rejected offers, and travel duration—and returns the exact evidence alongside the category.
-- **Technical**: `DelayClassificationService` evaluates deterministic thresholds across `orders`, `dispatch_jobs`, and `rider_offers`, persists `evidence_json` in `delay_classifications`, and returns the structured evidence map.
-- **File**: `com.tomatolive.support.service.DelayClassificationService`.
+### Source files
 
-### 24. How does Bonus 1 (Batch Dispatch) keep delivery quality safe?
-- **Simple**: A rider carrying one order can only get a second order if both pickups and dropoffs are geographically close.
-- **Technical**: `DispatchEngineService.isBatchCompatible` checks Haversine distance between existing active assignments' restaurant/delivery coordinates and the new order against `batchCompatibleMaxDistanceKm`.
-- **File**: `com.tomatolive.dispatch.service.DispatchEngineService`.
+- [AuthService.java](../src/main/java/com/tomatolive/auth/service/AuthService.java) - registration and login.
+- [JwtService.java](../src/main/java/com/tomatolive/auth/security/JwtService.java) - JWT creation and validation.
+- [JwtAuthenticationFilter.java](../src/main/java/com/tomatolive/auth/security/JwtAuthenticationFilter.java) - request authentication.
+- [SecurityConfig.java](../src/main/java/com/tomatolive/auth/security/SecurityConfig.java) - route and role policy.
+- [OrderService.java](../src/main/java/com/tomatolive/order/service/OrderService.java) - `createOrder` and idempotency handling.
+- [OrderStateMachineAndIdempotencyTest.java](../src/test/java/com/tomatolive/OrderStateMachineAndIdempotencyTest.java)
 
-### 25. How does Bonus 2 (Surge-Aware Assignment) work?
-- **Simple**: When open orders exceed available riders by 1.5x, our scoring slightly boosts batch-eligible riders while still respecting distance and capacity.
-- **Technical**: `DispatchEngineService.computeAssignmentScore` computes `demandRatio = activeDemand / availableRiders` and adjusts the load penalty dynamically without relaxing radius or capacity constraints.
-- **File**: `com.tomatolive.dispatch.service.DispatchEngineService`.
+### Speaking script
 
-### 26. How does Bonus 3 (Rate Limiting) protect endpoints without breaking payment retries?
-- **Simple**: Each endpoint has its own token bucket limits, with a generous limit for webhooks so real payment retries aren't blocked.
-- **Technical**: `RateLimitFilter` enforces per-identity token buckets on login, order creation, location pings, AI support (30/min), and payment webhooks (600/min).
-- **File**: `com.tomatolive.common.ratelimit.RateLimitFilter`.
+> "A password is checked with BCrypt at login, and the server returns a signed JWT. Spring Security validates that token on protected API calls, while the service still checks that the caller owns the resource. When creating an order, the client sends an idempotency key. Retrying the same request returns the saved order instead of creating another one."
 
-### 27. How do you avoid N+1 or excessive memory issues when listing orders?
-- **Simple**: Order listings use Spring Data `Pageable` pagination so large datasets are returned in bounded pages.
-- **Technical**: `OrderController.listOrders` accepts `Pageable` (`@PageableDefault(size = 20)`) and delegates to paginated `OrderRepository` queries.
-- **File**: `com.tomatolive.order.controller.OrderController`.
+### Demo
 
-### 28. Why use `X-Correlation-ID`?
-- **Simple**: It attaches a unique ID to every request's logs so you can trace one order action across filters, controllers, and services.
-- **Technical**: `CorrelationIdFilter` populates SLF4J `MDC` with `correlationId` and echoes `X-Correlation-ID` in HTTP responses.
-- **File**: `com.tomatolive.common.filter.CorrelationIdFilter`.
+Show the auth routes and order creation code or run a local test flow. Repeat the same order payload and key, then change the payload while keeping the key; expect a replay and then `409 IDEMPOTENCY_CONFLICT`.
 
-### 29. Why is `EVAL_ACTORS_ENABLED` false by default?
-- **Simple**: Creating 100 fake riders with valid tokens is great for testing, so it must stay turned off in real production unless explicitly enabled.
-- **Technical**: `EvalActorsService` checks `tomatolive.eval.actors-enabled` (`false` in `application.yml` and `application-production.yml`), throwing `403 EVAL_DISABLED` if disabled.
-- **File**: `com.tomatolive.eval.EvalActorsService`.
+### Likely question
 
-### 30. How does graceful shutdown protect in-flight requests and workers?
-- **Simple**: When the server stops, it waits up to 30 seconds for active HTTP requests and database work to finish cleanly instead of killing them mid-flight.
-- **Technical**: `server.shutdown: graceful` and `spring.lifecycle.timeout-per-shutdown-phase: 30s` drain active Tomcat requests and scheduled tasks cleanly on `SIGTERM`.
-- **File**: `src/main/resources/application.yml`.
+**Why keep both JWT role checks and resource-ownership checks?**
+A valid token proves identity and role, but does not prove that the caller owns a particular order.
+
+## 7:00-9:00 - Payment verification and order state machine
+
+### Simple explanation
+
+The webhook signature checks who sent the payment update and whether its body was changed. The order state machine prevents skipping required steps, such as accepting an unpaid order.
+
+### Technical explanation
+
+`PaymentWebhookController` passes the raw request bytes to `PaymentWebhookService`. The service checks timestamp freshness, verifies HMAC-SHA256 over the timestamp and exact bytes, and deduplicates event IDs. `OrderStateMachine` validates legal status changes and role ownership; restaurant acceptance is gated on payment status.
+
+### Source files
+
+- [PaymentWebhookController.java](../src/main/java/com/tomatolive/payment/controller/PaymentWebhookController.java)
+- [PaymentWebhookService.java](../src/main/java/com/tomatolive/payment/service/PaymentWebhookService.java)
+- [OrderStateMachine.java](../src/main/java/com/tomatolive/order/service/OrderStateMachine.java)
+- [PaymentWebhookSecurityTest.java](../src/test/java/com/tomatolive/PaymentWebhookSecurityTest.java)
+- [OrderStateMachineAndIdempotencyTest.java](../src/test/java/com/tomatolive/OrderStateMachineAndIdempotencyTest.java)
+
+### Speaking script
+
+> "The webhook is not trusted just because it is valid JSON. The service checks a fresh timestamp and the HMAC over the exact raw body bytes. It rejects invalid signatures and duplicate or replayed events. The state machine also makes sure that the restaurant cannot accept an order before payment is marked successful. The configured test webhook secret is only for local tests, never real payment traffic."
+
+### Demo
+
+In tests, show an invalid signature, an expired timestamp, a valid local test event, and duplicate delivery. Never display or use a test secret for real payment processing.
+
+### Likely question
+
+**What does signing the raw body protect against?**
+
+If even whitespace or another byte changes after signing, the signature no longer matches; parsing and re-serializing JSON before checking could hide such changes.
+
+## 9:00-13:00 - Asynchronous dispatch and rider assignment
+
+### Simple explanation
+
+When food is ready, the API does not wait while it searches for a rider. A worker checks nearby riders and sends one a short-lived offer. The database prevents two riders from taking the same order or a rider from exceeding capacity.
+
+### Technical explanation and method walkthrough
+
+- `DispatchQueuePublisher` publishes after the order transaction commits.
+- `DispatchStreamWorker` consumes messages from a Redis Stream consumer group and recovers pending messages/jobs.
+- `DispatchEngineService.processOrderDispatch` locks the order, checks current state and existing offers, searches nearby riders, and creates a pending offer.
+- `OfferTimeoutWorker` periodically expires timed-out offers and re-queues eligible orders.
+- `OfferManagementService.acceptOffer` checks the caller and offer, locks rows, atomically reserves rider capacity, then creates the assignment.
+- PostgreSQL constraints backstop application checks, including one active assignment per order and capacity bounds.
+
+### Source files
+
+- [DispatchQueuePublisher.java](../src/main/java/com/tomatolive/dispatch/service/DispatchQueuePublisher.java)
+- [DispatchStreamWorker.java](../src/main/java/com/tomatolive/dispatch/service/DispatchStreamWorker.java)
+- [DispatchEngineService.java](../src/main/java/com/tomatolive/dispatch/service/DispatchEngineService.java)
+- [OfferManagementService.java](../src/main/java/com/tomatolive/dispatch/service/OfferManagementService.java)
+- [OfferTimeoutWorker.java](../src/main/java/com/tomatolive/dispatch/service/OfferTimeoutWorker.java)
+- [RiderRepository.java](../src/main/java/com/tomatolive/rider/repository/RiderRepository.java)
+- [DispatchRaceIntegrationTest.java](../src/test/java/com/tomatolive/DispatchRaceIntegrationTest.java)
+
+### Speaking script
+
+> "Redis GEO gives the worker a fast shortlist of nearby riders, and a Redis Stream distributes ready-order work. Offers expire so one unavailable rider does not block the order forever. But Redis is not trusted to guarantee assignment correctness. The accept path locks the offer, order, and rider records and reserves capacity through a conditional database update. A partial unique index prevents a second active assignment. That is the core defense against a race condition."
+
+### Demo
+
+Show the dispatch worker and the test that races offer acceptance. The current Maven suite includes dispatch concurrency tests using H2/mocked Redis; do not describe them as a production database stress test.
+
+### Likely questions
+
+**Why use Redis GEO instead of scanning PostgreSQL?**
+It is a fast index for frequently changing current positions. The durable rider/order records remain in PostgreSQL.
+
+**What does `FOR UPDATE` mean?**
+The database temporarily locks a selected row so competing transactions wait before changing the same business state.
+
+## 13:00-15:00 - Redis location tracking and SSE
+
+### Simple explanation
+
+Rider phones send coordinates. Redis keeps the latest position, and customers can receive status, location, and ETA updates through a long-lived HTTP connection.
+
+### Technical explanation
+
+`RiderLocationService` validates coordinates and timestamps, updates Redis GEO, and selectively writes location history. `RiderOfflineSweepJob` checks for riders that have not pinged within the configured 60-second threshold. `LiveTrackingService.subscribe` checks order ownership, creates an `SseEmitter`, and sends an initial snapshot. Events are published when order status or rider location changes. `EtaCalculationService` uses Haversine distance, average speed, remaining preparation time, and an optional surge multiplier.
+
+The emitter timeout is 30 minutes and no periodic heartbeat is implemented. An Internet-facing proxy may close an idle SSE stream, so reconnect and timeout behavior must be tested on the chosen host.
+
+### Source files
+
+- [RiderLocationService.java](../src/main/java/com/tomatolive/rider/service/RiderLocationService.java)
+- [RiderGeoService.java](../src/main/java/com/tomatolive/rider/service/RiderGeoService.java)
+- [RiderOfflineSweepJob.java](../src/main/java/com/tomatolive/rider/service/RiderOfflineSweepJob.java)
+- [LiveTrackingService.java](../src/main/java/com/tomatolive/tracking/service/LiveTrackingService.java)
+- [EtaCalculationService.java](../src/main/java/com/tomatolive/tracking/service/EtaCalculationService.java)
+
+### Speaking script
+
+> "The rider sends location updates, but saving every frequent ping to PostgreSQL would create unnecessary write load. Redis GEO keeps the latest point for nearby searches, while the database stores selected history. SSE lets the server push updates to the customer. ETA is an estimate based on straight-line distance and configured speed, not a live road-routing service."
+
+### Demo
+
+For browser EventSource, authenticate with `POST /api/orders/{id}/track-session` and show the short-lived HttpOnly cookie, then open the order's tracking URL. A same-origin setup is expected; never put the JWT in a URL. Show actual events only if received.
+
+### Likely question
+
+**What is a limitation of the current SSE design?**
+Subscribers are in one JVM's memory and there is no periodic heartbeat. Multiple API instances would need event fan-out and proxy behavior tests.
+
+## 15:00-17:00 - AI support and customer privacy
+
+### Simple explanation
+
+The support feature first asks the backend for the user's real order details. If no AI key is configured, a rule-based answer still works. If an LLM is used, it receives the grounded data to help phrase the response.
+
+### Technical explanation
+
+`AiSupportService` calls authorized backend tools, but the optional provider receives only a minimized allowlist of status, payment/dispatch state, ETA method/minutes, and delay category. It does not receive addresses, exact coordinates, order IDs, timeline messages, or raw tool results. Common credentials and personal information in the question are redacted; exact-location questions use the deterministic local answer. The provider path was not tested with an actual key in this validation.
+
+### Source files
+
+- [AiSupportService.java](../src/main/java/com/tomatolive/support/service/AiSupportService.java)
+- [SupportToolsService.java](../src/main/java/com/tomatolive/support/service/SupportToolsService.java)
+- [DelayClassificationService.java](../src/main/java/com/tomatolive/support/service/DelayClassificationService.java)
+- [TrackingAndSupportIntegrationTest.java](../src/test/java/com/tomatolive/TrackingAndSupportIntegrationTest.java)
+
+### Speaking script
+
+> "The support service checks the caller's order access and gets the real facts from backend tools. If an external model is configured, it sees only a minimal set of non-location facts; exact-location questions stay local. The API's structured status and ETA fields remain grounded in backend data. I have not verified a real external provider call, so I do not claim that integration is live."
+
+### Demo
+
+Ask about a local test order. Point out the `source`, `llm_used`, status, and ETA fields. Use another customer's order ID only in a negative authorization test and do not display private data.
+
+### Likely question
+
+**How do you reduce hallucinations?**
+Use authorized backend tools for facts, keep structured values authoritative, and provide deterministic fallback behavior when the model is absent.
+
+## 17:00-19:00 - Testing, evidence, and limitations
+
+### Simple explanation
+
+The current verified evidence is 28 passing Java 25 tests and a successful package build. These checks do not prove a running Docker stack or public service.
+
+### Technical explanation
+
+The latest clean test run passed 28 tests with zero failures, errors, or skips; packaging also passed. The test profile uses H2 and mocked Redis. Docker Desktop is not running and its Linux engine is unavailable. No real PostGIS, Redis Streams, public API, or load-test results are verified in this validation.
+
+### Source and evidence files
+
+- [TESTING_REPORT.md](TESTING_REPORT.md)
+- [Dockerfile](../Dockerfile)
+- [docker-compose.yml](../docker-compose.yml)
+- [DispatchRaceIntegrationTest.java](../src/test/java/com/tomatolive/DispatchRaceIntegrationTest.java)
+
+### Speaking script
+
+> "The verified result is 28 passing Java 25 tests and a successful package build. The tests use H2 and mocked Redis, so they check application logic but not real PostGIS or Redis behavior. Docker is unavailable and there is no verified public URL, so I am not claiming a live deployment or production throughput."
+
+### Likely question
+
+**What is the next verification step?**
+Start Docker Desktop, confirm the Linux engine is healthy, and only then test the real database/PostGIS and Redis services. Public deployment still requires explicit cost approval.
+
+## 19:00-20:00 - Conclusion
+
+### Speaking script
+
+> "Tomato Live demonstrates how a backend can combine Spring Security, transactional PostgreSQL state, Redis-based dispatch, and customer tracking while keeping authorization checks at each order boundary. The source and test suite are useful evidence, but real infrastructure and a public deployment are still pending. I would verify those next rather than overstate what has been proven."
+
+### What to show
+
+Close with the architecture diagram, the test report, and the known limitations. State clearly that the GitHub project is public and date-eligible, but local changes are not pushed and no public application URL is verified.
+
+### Likely question
+
+**Which part should be improved first?**
+
+Verify the production-like database and Redis stack, then test SSE through the actual public proxy and run a controlled load test before making availability or performance claims.
+
+## Beginner Telugu glossary
+
+- **Idempotency:** ఒకే request మళ్లీ వచ్చినా రెండో order సృష్టించకుండా మొదటి ఫలితాన్నే తిరిగి ఇవ్వడం.
+- **Transaction:** database లో కొన్ని మార్పులు అన్నీ కలిసి పూర్తవడం లేదా ఏదీ వర్తించకపోవడం.
+- **Row lock:** ఒకే order లేదా rider ను ఒకేసారి ఇద్దరు మార్చకుండా database కొద్దిసేపు నియంత్రించడం.
+- **Queue:** పని వెంటనే చేయకుండా worker తరువాత తీసుకునే పనుల జాబితా.
+- **SSE:** server నుండి browser కి ఒకే HTTP connection పై updates పంపడం.
+- **HMAC:** shared secret ఉపయోగించి message మారలేదని తనిఖీ చేసే signature.

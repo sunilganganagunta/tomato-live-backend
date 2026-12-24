@@ -1,5 +1,7 @@
 package com.tomatolive;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomatolive.auth.domain.RoleName;
 import com.tomatolive.auth.security.AuthenticatedUser;
 import com.tomatolive.dispatch.domain.OfferStatus;
@@ -36,6 +38,9 @@ class BonusAndContractVerificationTest extends BaseIntegrationTest {
     private TestRestTemplate restTemplate;
 
     @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
     private EvalActorsService evalActorsService;
 
     @Autowired
@@ -51,12 +56,47 @@ class BonusAndContractVerificationTest extends BaseIntegrationTest {
     private RiderOfferRepository riderOfferRepository;
 
     @Test
-    void openApiAndActuatorHealthEndpointsRespond() {
+    void openApiAndActuatorHealthEndpointsRespond() throws Exception {
         ResponseEntity<String> openApi = restTemplate.getForEntity("/v3/api-docs", String.class);
         assertThat(openApi.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(openApi.getBody()).contains("/api/orders");
         assertThat(openApi.getBody()).contains("/api/payments/webhook");
         assertThat(openApi.getBody()).contains("/api/support/ask");
+
+        JsonNode document = objectMapper.readTree(openApi.getBody());
+        JsonNode paths = document.path("paths");
+        assertThat(document.path("security").isMissingNode() || document.path("security").isEmpty()).isTrue();
+        assertNoSecurity(paths.path("/api/auth/register").path("post"));
+        assertNoSecurity(paths.path("/api/auth/login").path("post"));
+        assertNoSecurity(paths.path("/api/payments/webhook").path("post"));
+        assertNoSecurity(paths.path("/api/eval/actors").path("post"));
+
+        String[][] bearerProtectedOperations = {
+                {"/api/orders", "post"},
+                {"/api/orders/{id}", "get"},
+                {"/api/orders", "get"},
+                {"/api/orders/{id}/status", "post"},
+                {"/api/orders/{id}/track-session", "post"},
+                {"/api/riders/{id}/location", "post"},
+                {"/api/riders/{id}/offers", "get"},
+                {"/api/riders/{id}/offers/{offerId}/accept", "post"},
+                {"/api/riders/{id}/offers/{offerId}/reject", "post"},
+                {"/api/support/ask", "post"},
+                {"/api/ops/metrics", "get"},
+                {"/api/ops/riders", "get"}
+        };
+        for (String[] endpoint : bearerProtectedOperations) {
+            assertBearerSecurity(paths.path(endpoint[0]).path(endpoint[1]));
+        }
+
+        JsonNode trackingSecurity = paths.path("/api/orders/{id}/track").path("get").path("security");
+        assertThat(hasStandaloneSecurity(trackingSecurity, "bearerAuth")).isTrue();
+        assertThat(hasStandaloneSecurity(trackingSecurity, "trackingCookieAuth")).isTrue();
+        assertThat(document.path("components").path("securitySchemes")
+                .path("trackingCookieAuth").path("in").asText()).isEqualTo("cookie");
+
+        assertRequiredHeader(paths.path("/api/payments/webhook").path("post"), "X-Signature");
+        assertRequiredHeader(paths.path("/api/eval/actors").path("post"), "X-Eval-Secret");
 
         ResponseEntity<String> docs = restTemplate.getForEntity("/docs", String.class);
         // /docs redirects (302) or serves Swagger HTML (200)
@@ -64,6 +104,38 @@ class BonusAndContractVerificationTest extends BaseIntegrationTest {
 
         ResponseEntity<String> health = restTemplate.getForEntity("/actuator/health", String.class);
         assertThat(health.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    private void assertNoSecurity(JsonNode operation) {
+        assertThat(operation.path("security").isMissingNode() || operation.path("security").isEmpty()).isTrue();
+    }
+
+    private void assertBearerSecurity(JsonNode operation) {
+        JsonNode security = operation.path("security");
+        assertThat(security.isArray()).isTrue();
+        assertThat(security.size()).isEqualTo(1);
+        assertThat(security.get(0).has("bearerAuth")).isTrue();
+    }
+
+    private boolean hasStandaloneSecurity(JsonNode security, String scheme) {
+        for (JsonNode requirement : security) {
+            if (requirement.size() == 1 && requirement.has(scheme)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void assertRequiredHeader(JsonNode operation, String headerName) {
+        JsonNode parameters = operation.path("parameters");
+        for (JsonNode parameter : parameters) {
+            if (headerName.equals(parameter.path("name").asText())) {
+                assertThat(parameter.path("in").asText()).isEqualTo("header");
+                assertThat(parameter.path("required").asBoolean()).isTrue();
+                return;
+            }
+        }
+        throw new AssertionError("Expected required header not documented: " + headerName);
     }
 
     @Test
@@ -88,6 +160,27 @@ class BonusAndContractVerificationTest extends BaseIntegrationTest {
 
         props.getPayment().setWebhookSecret("whsec_9f8e7d6c5b4a392817263544556677889900aabbccddeeff");
         validator.validateProductionSecrets();
+
+        props.getEval().setActorsEnabled(true);
+        assertThatThrownBy(validator::validateProductionSecrets)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("EVAL_ACTORS_SECRET");
+        props.getEval().setActorsSecret("eval-secret-distinct-from-jwt-and-payment-webhook-secret");
+        validator.validateProductionSecrets();
+
+        props.getEval().setActorsSecret(props.getSecurity().getJwtSecret());
+        assertThatThrownBy(validator::validateProductionSecrets)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("EVAL_ACTORS_SECRET");
+
+        props.getEval().setActorsSecret("eval-secret-distinct-from-jwt-and-payment-webhook-secret");
+        props.getPayment().setWebhookSecret("whsec_aiopen_r2_test");
+        validator.validateProductionSecrets();
+
+        props.getEval().setActorsEnabled(false);
+        assertThatThrownBy(validator::validateProductionSecrets)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("EVAL_ACTORS_ENABLED");
     }
 
     @Test
@@ -121,6 +214,23 @@ class BonusAndContractVerificationTest extends BaseIntegrationTest {
         dispatchEngineService.processOrderDispatch(order3.getId());
         List<RiderOfferEntity> o3Offers = riderOfferRepository.findByOrderId(order3.getId());
         assertThat(o3Offers).isEmpty();
+
+        // Rider assigned order listing returns only assigned orders; /api/ops/riders rejects non-admin
+        String riderToken = actors.riders().get(0).token();
+        org.springframework.http.HttpHeaders riderHeaders = new org.springframework.http.HttpHeaders();
+        riderHeaders.setBearerAuth(riderToken);
+        ResponseEntity<JsonNode> riderOrders = restTemplate.exchange(
+                "/api/orders", org.springframework.http.HttpMethod.GET,
+                new org.springframework.http.HttpEntity<>(riderHeaders), JsonNode.class);
+        assertThat(riderOrders.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(riderOrders.getBody().get("content")).extracting(node -> node.get("id").asText())
+                .contains(order1.getId().toString())
+                .doesNotContain(order3.getId().toString());
+
+        ResponseEntity<JsonNode> opsRidersForbidden = restTemplate.exchange(
+                "/api/ops/riders", org.springframework.http.HttpMethod.GET,
+                new org.springframework.http.HttpEntity<>(riderHeaders), JsonNode.class);
+        assertThat(opsRidersForbidden.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 
     private OrderEntity saveReadyOrder(UUID customerId, UUID restaurantId, double lat, double lng) {

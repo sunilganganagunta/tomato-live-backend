@@ -1,16 +1,23 @@
-# Tomato Live — Live Demonstration & Screenshot Walkthrough Script
+# Tomato Live - Demo Script
 
-All screenshots in [docs/screenshots/](screenshots/) were captured directly from the running Docker Compose stack (`tomatolive-api` + PostgreSQL 16/PostGIS + Redis 7.4) and verified API responses.
+This script is for a future local or approved public demonstration. Older screenshots and test notes in the repository were not independently reproduced during the latest audit; do not present them as current runtime or performance evidence.
 
-1. **[01_architecture.png](screenshots/01_architecture.png) — Project Architecture:** Shows the modular monolith packages, ingress security filters, Redis GEO/Streams decoupling, and PostgreSQL ACID source of truth.
-2. **[02_swagger_docs.png](screenshots/02_swagger_docs.png) — Swagger UI (`/docs`):** Live interactive OpenAPI 3 documentation served at `GET /docs`.
-3. **[03_health_endpoint.png](screenshots/03_health_endpoint.png) — Actuator Health (`/actuator/health`):** Confirms PostgreSQL, Redis (`7.4.12`), and `dispatchWorker` (`PONG`) are all `UP`.
-4. **[04_actor_creation.png](screenshots/04_actor_creation.png) — Actor Provisioning (`POST /api/eval/actors`):** Demonstrates generating test riders (with capacity), restaurants, and customers (tokens redacted).
-5. **[05_order_creation.png](screenshots/05_order_creation.png) — Idempotent Order Creation (`POST /api/orders`):** Shows `{id, status: "PLACED", total: 250}` with `payment_status: "PENDING"`.
-6. **[06_payment_webhook.png](screenshots/06_payment_webhook.png) — Signed Payment Webhook (`POST /api/payments/webhook`):** Confirms raw-body HMAC-SHA256 verification returning `PROCESSED`.
-7. **[07_dispatch_offers.png](screenshots/07_dispatch_offers.png) — Asynchronous Dispatch Offers (`GET /api/riders/{id}/offers`):** Shows the Redis Stream worker creating exactly 1 `PENDING` offer even when duplicate events were injected.
-8. **[08_rider_acceptance.png](screenshots/08_rider_acceptance.png) — Simultaneous Acceptance Race (`POST /api/riders/{id}/offers/{offerId}/accept`):** 6 concurrent accept attempts yield `[409, 200, 409, 409, 409, 409]` — exactly 1 winner.
-9. **[09_sse_live_tracking.png](screenshots/09_sse_live_tracking.png) — Live SSE Tracking (`GET /api/orders/{id}/track`):** Streams `order_status`, `rider_location`, and dynamically recalculated `eta_update` events.
-10. **[10_database_records.png](screenshots/10_database_records.png) — PostgreSQL + PostGIS Records:** Shows Flyway v1, PostGIS 3.4, 20 tables, and `DELIVERED` / `PAID` order rows.
-11. **[11_redis_streams.png](screenshots/11_redis_streams.png) — Redis Streams Consumer Group:** `XINFO GROUPS tomatolive:dispatch:orders` confirming `dispatch-workers` has `pending: 0` and `lag: 0`.
-12. **[12_stress_test_results.png](screenshots/12_stress_test_results.png) — Stress-Test & Recovery Summary:** Shows `100/100`, `200/100`, and `300/100` concurrent dispatch runs (`0` duplicate assignments, `0` capacity violations) plus worker-restart and Redis pause/unpause recovery.
+## 5-minute demo sequence
+
+1. **Introduce the backend.** Show [ARCHITECTURE.md](../ARCHITECTURE.md) and explain the role of PostgreSQL, Redis GEO, and Redis Streams.
+2. **Show the API contract.** Open `/docs` and `/v3/api-docs` only if a running service actually responds.
+3. **Create an order.** Use a local test customer and `Idempotency-Key`; retry the same request and then try a changed payload with the same key.
+4. **Show payment gating.** Use only a local test webhook secret and fake order data. Never use a test key with real payment processing.
+5. **Show dispatch.** Mark a paid order `READY`, inspect the pending offer, and accept it as the assigned test rider.
+6. **Show tracking and support.** Open the authorized SSE stream, update a test rider location, and ask support about that same test order.
+7. **Close with evidence.** State the current verified test results and clearly separate them from any Docker, database, Redis, public API, or load test that has not been run.
+
+## Important safety notes
+
+- The evaluation actor endpoint is disabled by default in production. If explicitly enabled for a demonstration, it requires a private `X-Eval-Secret` and is IP-rate-limited; never expose its secret or returned JWTs.
+- Browser `EventSource` uses `/api/orders/{id}/track-session` to set a short-lived HttpOnly cookie; do not put a JWT in the tracking URL.
+- Do not show credentials, JWTs, webhook signatures, customer data, or `.env` values on screen.
+- Do not run uncontrolled load against a public endpoint.
+- Stop local services with `docker compose stop`; do not remove or prune named volumes.
+
+For prerequisites and a fuller walkthrough, see [DEMO_CHECKLIST.md](DEMO_CHECKLIST.md) and [WALKTHROUGH.md](WALKTHROUGH.md).

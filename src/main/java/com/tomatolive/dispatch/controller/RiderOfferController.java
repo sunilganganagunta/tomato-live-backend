@@ -6,6 +6,7 @@ import com.tomatolive.dispatch.dto.DispatchDtos.OfferActionResponse;
 import com.tomatolive.dispatch.dto.DispatchDtos.RiderOffersResponse;
 import com.tomatolive.dispatch.service.OfferManagementService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -16,6 +17,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/riders")
 @Tag(name = "Rider Offers & Dispatch", description = "Rider offer retrieval, acceptance, and rejection")
+@SecurityRequirement(name = "bearerAuth")
 public class RiderOfferController {
 
     private final OfferManagementService offerManagementService;

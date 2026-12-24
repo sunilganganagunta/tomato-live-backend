@@ -9,8 +9,8 @@ spring:
     timeout-per-shutdown-phase: 30s
   datasource:
     url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/tomatolive}
-    username: ${DATABASE_USERNAME:postgres}
-    password: ${DATABASE_PASSWORD:postgres}
+    username: ${DATABASE_USERNAME:${DB_USERNAME:postgres}}
+    password: ${DATABASE_PASSWORD:${DB_PASSWORD:postgres}}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: ${DB_POOL_MAX:30}
@@ -60,10 +60,11 @@ tomatolive:
     jwt-secret: ${JWT_SECRET:tomato-live-local-dev-secret-key-at-least-32-bytes-long-2026}
     jwt-expiration-ms: ${JWT_EXPIRATION_MS:86400000}
   payment:
-    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:whsec_aiopen_r2_test}
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:${WEBHOOK_SECRET:whsec_aiopen_r2_test}}
     webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}
   eval:
     actors-enabled: ${EVAL_ACTORS_ENABLED:false}
+    actors-secret: ${EVAL_ACTORS_SECRET:}
   dispatch:
     offer-ttl-seconds: ${DISPATCH_OFFER_TTL_SECONDS:30}
     search-radius-km: ${DISPATCH_SEARCH_RADIUS_KM:10.0}
@@ -78,6 +79,8 @@ tomatolive:
   tracking:
     avg-speed-kmh: ${TRACKING_AVG_SPEED_KMH:25.0}
     sse-timeout-ms: 1800000
+    session-token-expiration-ms: ${TRACKING_SESSION_TOKEN_EXPIRATION_MS:120000}
+    secure-cookie: ${TRACKING_COOKIE_SECURE:false}
   ai:
     provider: ${AI_PROVIDER:openai}
     api-key: ${AI_API_KEY:}
@@ -86,3 +89,7 @@ tomatolive:
     timeout-ms: 8000
   rate-limit:
     enabled: ${RATE_LIMIT_ENABLED:true}
+    trusted-proxies: ${TRUSTED_PROXY_CIDRS:}
+  pricing:
+    tax-rate-percent: ${ORDER_TAX_RATE_PERCENT:0}
+    delivery-fee: ${ORDER_DELIVERY_FEE:0}

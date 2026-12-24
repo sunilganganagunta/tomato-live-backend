@@ -13,30 +13,29 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.beans.factory.annotation.Value;
 
 import java.io.IOException;
 import java.time.Instant;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Token-bucket rate limiter protecting critical endpoints:
- * - Login (/api/auth/login): 20 req/min per IP
- * - Order creation (/api/orders): 60 req/min per user/IP
- * - Location updates (/api/riders/{id}/location): 300 req/min per rider/IP (allows 5s pings + bursts)
- * - AI support (/api/support/ask): 30 req/min per user/IP
- * - Payment webhook (/api/payments/webhook): generous 600 req/min per IP so legitimate payment retries are never dropped
+ * Per-instance token-bucket limits for critical endpoints. The store is bounded
+ * to 10,000 idle-expiring client buckets; forwarded addresses require trusted proxies.
  */
 @Component
 public class RateLimitFilter extends OncePerRequestFilter {
 
     private final TomatoLiveProperties properties;
     private final ObjectMapper objectMapper;
-    private final Map<String, TokenBucket> buckets = new ConcurrentHashMap<>();
+    private final ClientAddressResolver clientAddressResolver;
+    private final TokenBucketStore buckets = new TokenBucketStore(10_000, 600_000_000_000L);
 
-    public RateLimitFilter(TomatoLiveProperties properties, ObjectMapper objectMapper) {
+    public RateLimitFilter(TomatoLiveProperties properties,
+                           ObjectMapper objectMapper,
+                           @Value("${tomatolive.rate-limit.trusted-proxies:}") String trustedProxyCidrs) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.clientAddressResolver = new ClientAddressResolver(trustedProxyCidrs);
     }
 
     @Override
@@ -56,9 +55,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         String identity = resolveIdentity(request);
         String bucketKey = rule.name + ":" + identity;
-        TokenBucket bucket = buckets.computeIfAbsent(bucketKey, k -> new TokenBucket(rule.capacity, rule.refillPerSecond));
-
-        if (!bucket.tryConsume()) {
+        if (!buckets.tryConsume(bucketKey, rule.capacity, rule.refillPerSecond, System.nanoTime())) {
             response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.setHeader("Retry-After", "5");
@@ -92,6 +89,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if ("/api/payments/webhook".equals(path)) {
             return new Rule("payment_webhook", 600, 10.0);
         }
+        if ("/api/eval/actors".equals(path)) {
+            return new Rule("eval_actors", 10, 1.0 / 6.0);
+        }
         return null;
     }
 
@@ -101,40 +101,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 && !"anonymousUser".equals(auth.getPrincipal())) {
             return auth.getName();
         }
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
-        return request.getRemoteAddr();
+        return clientAddressResolver.resolve(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"));
     }
 
     private record Rule(String name, double capacity, double refillPerSecond) {}
-
-    private static final class TokenBucket {
-        private final double capacity;
-        private final double refillPerSecond;
-        private double tokens;
-        private long lastRefillNanos;
-
-        TokenBucket(double capacity, double refillPerSecond) {
-            this.capacity = capacity;
-            this.refillPerSecond = refillPerSecond;
-            this.tokens = capacity;
-            this.lastRefillNanos = System.nanoTime();
-        }
-
-        synchronized boolean tryConsume() {
-            long now = System.nanoTime();
-            double elapsedSeconds = (now - lastRefillNanos) / 1_000_000_000.0;
-            if (elapsedSeconds > 0) {
-                tokens = Math.min(capacity, tokens + elapsedSeconds * refillPerSecond);
-                lastRefillNanos = now;
-            }
-            if (tokens >= 1.0) {
-                tokens -= 1.0;
-                return true;
-            }
-            return false;
-        }
-    }
 }

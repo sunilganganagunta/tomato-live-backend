@@ -10,6 +10,7 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.*;
 
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -30,14 +31,14 @@ class PaymentWebhookSecurityTest extends BaseIntegrationTest {
     @Test
     void webhookVerifiesSignatureRejectsExpiredAndPreventsReplay() throws Exception {
         // Provision 1 restaurant and 1 customer via eval hook
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = evalHeaders();
         ResponseEntity<JsonNode> actorsResp = restTemplate.postForEntity("/api/eval/actors",
                 new HttpEntity<>(Map.of("riders", 0, "restaurants", 1, "customers", 1), headers), JsonNode.class);
         assertThat(actorsResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
         String custToken = actorsResp.getBody().get("customers").get(0).get("token").asText();
         String restId = actorsResp.getBody().get("restaurants").get(0).get("id").asText();
+        UUID menuItemId = seedMenuItem(UUID.fromString(restId), "Pasta", new BigDecimal("250.00"));
 
         HttpHeaders orderHeaders = new HttpHeaders();
         orderHeaders.setContentType(MediaType.APPLICATION_JSON);
@@ -46,7 +47,7 @@ class PaymentWebhookSecurityTest extends BaseIntegrationTest {
         ResponseEntity<JsonNode> orderResp = restTemplate.postForEntity("/api/orders",
                 new HttpEntity<>(Map.of(
                         "restaurant_id", restId,
-                        "items", List.of(Map.of("name", "Pasta", "quantity", 1, "unit_price", 250)),
+                        "items", List.of(Map.of("menu_item_id", menuItemId, "quantity", 1)),
                         "delivery_lat", 12.9716,
                         "delivery_lng", 77.5946
                 ), orderHeaders), JsonNode.class);
@@ -79,6 +80,27 @@ class PaymentWebhookSecurityTest extends BaseIntegrationTest {
         assertThat(expiredResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(expiredResp.getBody().get("error").get("code").asText()).isEqualTo("EXPIRED_WEBHOOK_SIGNATURE");
 
+        long underflowTimestamp = Long.MIN_VALUE;
+        String underflowSignature = HashUtils.hmacSha256Hex(
+                properties.getPayment().getWebhookSecret(), underflowTimestamp + "." + rawBody);
+        HttpHeaders underflowHeaders = new HttpHeaders();
+        underflowHeaders.setContentType(MediaType.APPLICATION_JSON);
+        underflowHeaders.set("X-Signature", "t=" + underflowTimestamp + ",v1=" + underflowSignature);
+        ResponseEntity<JsonNode> underflowResp = restTemplate.postForEntity("/api/payments/webhook",
+                new HttpEntity<>(rawBody, underflowHeaders), JsonNode.class);
+        assertThat(underflowResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(underflowResp.getBody().get("error").get("code").asText())
+                .isEqualTo("EXPIRED_WEBHOOK_SIGNATURE");
+
+        HttpHeaders overflowHeaders = new HttpHeaders();
+        overflowHeaders.setContentType(MediaType.APPLICATION_JSON);
+        overflowHeaders.set("X-Signature", "t=99999999999999999999,v1=" + "0".repeat(64));
+        ResponseEntity<JsonNode> overflowResp = restTemplate.postForEntity("/api/payments/webhook",
+                new HttpEntity<>(rawBody, overflowHeaders), JsonNode.class);
+        assertThat(overflowResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(overflowResp.getBody().get("error").get("code").asText())
+                .isEqualTo("INVALID_WEBHOOK_SIGNATURE");
+
         // 3. Wrong amount -> 400
         String wrongAmtBody = objectMapper.writeValueAsString(Map.of(
                 "id", "wrong_amt_" + UUID.randomUUID(),
@@ -95,6 +117,14 @@ class PaymentWebhookSecurityTest extends BaseIntegrationTest {
 
         // 4. Valid signature -> 200 PROCESSED
         String validSig = HashUtils.hmacSha256Hex(properties.getPayment().getWebhookSecret(), nowSec + "." + rawBody);
+        String bodyWithDifferentWhitespace = rawBody.replace("{", "{ ");
+        HttpHeaders rawBodyMismatchHeaders = new HttpHeaders();
+        rawBodyMismatchHeaders.setContentType(MediaType.APPLICATION_JSON);
+        rawBodyMismatchHeaders.set("X-Signature", "t=" + nowSec + ",v1=" + validSig);
+        ResponseEntity<JsonNode> rawBodyMismatch = restTemplate.postForEntity("/api/payments/webhook",
+                new HttpEntity<>(bodyWithDifferentWhitespace, rawBodyMismatchHeaders), JsonNode.class);
+        assertThat(rawBodyMismatch.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
         HttpHeaders validHeaders = new HttpHeaders();
         validHeaders.setContentType(MediaType.APPLICATION_JSON);
         validHeaders.set("X-Signature", "t=" + nowSec + ",v1=" + validSig);

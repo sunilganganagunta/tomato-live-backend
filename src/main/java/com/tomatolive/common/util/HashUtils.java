@@ -12,9 +12,13 @@ public final class HashUtils {
     private HashUtils() {}
 
     public static String sha256Hex(String input) {
+        return sha256Hex(input.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static String sha256Hex(byte[] input) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
+            byte[] hash = digest.digest(input);
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm unavailable", e);
@@ -22,11 +26,15 @@ public final class HashUtils {
     }
 
     public static String hmacSha256Hex(String secret, String message) {
+        return hmacSha256Hex(secret, message.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static String hmacSha256Hex(String secret, byte[] message) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             SecretKeySpec keySpec = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
             mac.init(keySpec);
-            byte[] raw = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
+            byte[] raw = mac.doFinal(message);
             return HexFormat.of().formatHex(raw);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to compute HMAC-SHA256", e);

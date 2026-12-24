@@ -1,5 +1,7 @@
 # Tomato Live — Asynchronous Dispatch Algorithm
 
+This document describes the inspected implementation and intended behavior. The latency target and failure-recovery paths below are not current measurements; Docker/PostgreSQL/Redis runtime tests were unavailable in the latest audit.
+
 ## 1. Design Goals
 1. **Non-blocking HTTP:** Marking an order `READY` must return immediately (`< 50 ms`) without waiting for rider search or offer acceptance.
 2. **Zero Double Assignments:** An order may never have two active riders, even under simultaneous acceptance clicks or duplicate queue events.

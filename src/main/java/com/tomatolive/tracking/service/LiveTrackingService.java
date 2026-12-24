@@ -2,6 +2,7 @@ package com.tomatolive.tracking.service;
 
 import com.tomatolive.auth.domain.RoleName;
 import com.tomatolive.auth.security.AuthenticatedUser;
+import com.tomatolive.auth.security.JwtService;
 import com.tomatolive.common.exception.ApiException;
 import com.tomatolive.config.TomatoLiveProperties;
 import com.tomatolive.dispatch.domain.RiderAssignmentEntity;
@@ -45,6 +46,7 @@ public class LiveTrackingService {
     private final RiderGeoService riderGeoService;
     private final EtaCalculationService etaService;
     private final TomatoLiveProperties properties;
+    private final JwtService jwtService;
 
     private final Map<UUID, CopyOnWriteArrayList<SseEmitter>> subscribers = new ConcurrentHashMap<>();
     private final ExecutorService sseExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -53,24 +55,18 @@ public class LiveTrackingService {
                                RiderAssignmentRepository riderAssignmentRepository,
                                RiderGeoService riderGeoService,
                                EtaCalculationService etaService,
-                               TomatoLiveProperties properties) {
+                               TomatoLiveProperties properties,
+                               JwtService jwtService) {
         this.orderRepository = orderRepository;
         this.riderAssignmentRepository = riderAssignmentRepository;
         this.riderGeoService = riderGeoService;
         this.etaService = etaService;
         this.properties = properties;
+        this.jwtService = jwtService;
     }
 
     public SseEmitter subscribe(UUID orderId, AuthenticatedUser caller) {
-        OrderEntity order = orderRepository.findById(orderId)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND",
-                        "Order not found: " + orderId));
-
-        if (caller.getRole() != RoleName.ADMIN &&
-                !(caller.getRole() == RoleName.CUSTOMER && order.getCustomerId().equals(caller.getActorId()))) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
-                    "You are not authorized to track this order.");
-        }
+        OrderEntity order = loadAuthorizedOrder(orderId, caller);
 
         SseEmitter emitter = new SseEmitter(properties.getTracking().getSseTimeoutMs());
         CopyOnWriteArrayList<SseEmitter> list = subscribers.computeIfAbsent(orderId, id -> new CopyOnWriteArrayList<>());
@@ -95,6 +91,24 @@ public class LiveTrackingService {
         });
 
         return emitter;
+    }
+
+    public String createTrackingToken(UUID orderId, AuthenticatedUser caller) {
+        loadAuthorizedOrder(orderId, caller);
+        return jwtService.generateTrackingToken(caller, orderId,
+                properties.getTracking().getSessionTokenExpirationMs());
+    }
+
+    private OrderEntity loadAuthorizedOrder(UUID orderId, AuthenticatedUser caller) {
+        OrderEntity order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND",
+                        "Order not found: " + orderId));
+        if (caller.getRole() != RoleName.ADMIN &&
+                !(caller.getRole() == RoleName.CUSTOMER && order.getCustomerId().equals(caller.getActorId()))) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                    "You are not authorized to track this order.");
+        }
+        return order;
     }
 
     private void sendInitialState(OrderEntity order, SseEmitter emitter) {
@@ -189,7 +203,7 @@ public class LiveTrackingService {
         try {
             emitter.send(SseEmitter.event().name(eventName).data(data));
         } catch (IOException | IllegalStateException ex) {
-            log.debug("Closing broken SSE emitter for order {}: {}", orderId, ex.getMessage());
+            log.debug("Closing broken SSE emitter for order {}", orderId);
             removeEmitter(orderId, emitter);
         }
     }

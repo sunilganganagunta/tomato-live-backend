@@ -11,6 +11,7 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.*;
 
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -51,6 +52,7 @@ class OrderStateMachineAndIdempotencyTest extends BaseIntegrationTest {
         String c1Token = cust1.get("token").asText();
         String c2Token = cust2.get("token").asText();
         String restId = rest.get("actor_id").asText();
+        UUID menuItemId = seedMenuItem(UUID.fromString(restId), "Biryani", new BigDecimal("250.00"));
 
         // 3. Unauthenticated request rejected with standard error format
         ResponseEntity<JsonNode> unauth = restTemplate.getForEntity("/api/orders/" + UUID.randomUUID(), JsonNode.class);
@@ -58,7 +60,7 @@ class OrderStateMachineAndIdempotencyTest extends BaseIntegrationTest {
         assertThat(unauth.getBody().get("success").asBoolean()).isFalse();
 
         // 4. Customer 1 creates order
-        ResponseEntity<JsonNode> created = createOrder(c1Token, restId, "idem-auth-1", 250);
+        ResponseEntity<JsonNode> created = createOrder(c1Token, restId, "idem-auth-1", menuItemId, 1);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String orderId = created.getBody().get("id").asText();
         assertThat(created.getBody().get("status").asText()).isEqualTo("PLACED");
@@ -77,11 +79,12 @@ class OrderStateMachineAndIdempotencyTest extends BaseIntegrationTest {
         JsonNode rest = register("idem-r-" + UUID.randomUUID() + "@test.com", "Idem Rest", RoleName.RESTAURANT, 12.9716, 77.5946);
         String cToken = cust.get("token").asText();
         String restId = rest.get("actor_id").asText();
+        UUID menuItemId = seedMenuItem(UUID.fromString(restId), "Biryani", new BigDecimal("250.00"));
 
         // Missing Idempotency-Key returns 400
         HttpHeaders noKeyHeaders = authHeaders(cToken);
         ResponseEntity<JsonNode> missingKey = restTemplate.postForEntity("/api/orders",
-                new HttpEntity<>(orderPayload(restId, 250), noKeyHeaders), JsonNode.class);
+                new HttpEntity<>(orderPayload(restId, menuItemId, 1), noKeyHeaders), JsonNode.class);
         assertThat(missingKey.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
 
         // Concurrent duplicate POST /api/orders with same Idempotency-Key
@@ -95,7 +98,7 @@ class OrderStateMachineAndIdempotencyTest extends BaseIntegrationTest {
             futures.add(pool.submit(() -> {
                 ready.countDown();
                 go.await();
-                return createOrder(cToken, restId, key, 250);
+                return createOrder(cToken, restId, key, menuItemId, 1);
             }));
         }
         ready.await();
@@ -111,7 +114,7 @@ class OrderStateMachineAndIdempotencyTest extends BaseIntegrationTest {
         assertThat(returnedIds).hasSize(1);
 
         // Reusing same key with different payload returns 409 CONFLICT
-        ResponseEntity<JsonNode> mismatch = createOrder(cToken, restId, key, 500);
+        ResponseEntity<JsonNode> mismatch = createOrder(cToken, restId, key, menuItemId, 2);
         assertThat(mismatch.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(mismatch.getBody().get("error").get("code").asText()).isEqualTo("IDEMPOTENCY_CONFLICT");
     }
@@ -123,8 +126,10 @@ class OrderStateMachineAndIdempotencyTest extends BaseIntegrationTest {
         String cToken = cust.get("token").asText();
         String rToken = rest.get("token").asText();
         String restId = rest.get("actor_id").asText();
+        UUID menuItemId = seedMenuItem(UUID.fromString(restId), "Biryani", new BigDecimal("250.00"));
 
-        ResponseEntity<JsonNode> created = createOrder(cToken, restId, "sm-" + UUID.randomUUID(), 250);
+        ResponseEntity<JsonNode> created = createOrder(
+                cToken, restId, "sm-" + UUID.randomUUID(), menuItemId, 1);
         String orderId = created.getBody().get("id").asText();
 
         // 1. Restaurant cannot accept before payment succeeds
@@ -164,16 +169,18 @@ class OrderStateMachineAndIdempotencyTest extends BaseIntegrationTest {
         return resp.getBody();
     }
 
-    private ResponseEntity<JsonNode> createOrder(String token, String restaurantId, String idempotencyKey, int total) {
+    private ResponseEntity<JsonNode> createOrder(String token, String restaurantId,
+                                                  String idempotencyKey, UUID menuItemId, int quantity) {
         HttpHeaders headers = authHeaders(token);
         headers.set("Idempotency-Key", idempotencyKey);
-        return restTemplate.postForEntity("/api/orders", new HttpEntity<>(orderPayload(restaurantId, total), headers), JsonNode.class);
+        return restTemplate.postForEntity("/api/orders",
+                new HttpEntity<>(orderPayload(restaurantId, menuItemId, quantity), headers), JsonNode.class);
     }
 
-    private Map<String, Object> orderPayload(String restaurantId, int total) {
+    private Map<String, Object> orderPayload(String restaurantId, UUID menuItemId, int quantity) {
         return Map.of(
                 "restaurant_id", restaurantId,
-                "items", List.of(Map.of("name", "Biryani", "quantity", 1, "unit_price", total)),
+                "items", List.of(Map.of("menu_item_id", menuItemId, "quantity", quantity)),
                 "delivery_lat", 12.9750,
                 "delivery_lng", 77.5990,
                 "delivery_address", "Indiranagar, Bengaluru"

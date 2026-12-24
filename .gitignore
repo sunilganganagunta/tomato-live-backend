@@ -1,5 +1,7 @@
 # Compiled artifacts
 target/
+frontend/node_modules/
+frontend/dist/
 *.jar
 *.war
 *.ear
@@ -25,3 +27,6 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# IDE modernize tool scratch
+.github/modernize/

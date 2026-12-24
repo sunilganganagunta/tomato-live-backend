@@ -7,6 +7,7 @@ import com.tomatolive.order.dto.OrderDtos.OrderResponse;
 import com.tomatolive.order.dto.OrderDtos.UpdateOrderStatusRequest;
 import com.tomatolive.order.service.OrderService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
@@ -20,6 +21,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/orders")
 @Tag(name = "Orders", description = "Order creation with idempotency, state machine transitions, and retrieval")
+@SecurityRequirement(name = "bearerAuth")
 public class OrderController {
 
     private final OrderService orderService;

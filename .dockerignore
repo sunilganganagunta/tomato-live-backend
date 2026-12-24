@@ -1,0 +1,14 @@
+.git
+.github
+.idea
+.vscode
+target
+out
+logs
+.env
+.env.*
+**/*.pem
+**/*.key
+**/id_rsa
+**/id_ed25519
+**/secrets/**

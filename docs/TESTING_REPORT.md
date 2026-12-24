@@ -1,52 +1,68 @@
-# Tomato Live — Testing & Stress-Test Report
+# Tomato Live - Verified Testing Report
 
-The automated JUnit suite below was rerun on the current codebase with `Java 25.0.5.1` and `Spring Boot 3.5.16`. The Docker Compose and load-test results in sections 2–3 are historical and were not rerun during this validation because the Docker engine was unavailable.
+**Validation date:** 24 December 2026
+**Environment:** Windows 11 + WSL2 Ubuntu 24.04 (Docker 28.5.1, Compose v2), Eclipse Temurin `25.0.5.1` LTS, Apache Maven `3.9.9`, Node.js `v24.18.0` / npm `11.16.0`
+**Project targets:** Java 25, Spring Boot `3.5.16`, React 19 + TypeScript + Vite 6 (`frontend/`)
 
----
+## Current validation results
 
-## 1. Automated JUnit 5 Suite (`mvn -B clean test`)
+| Command / check | Result | Evidence |
+|---|---|---|
+| `mvn -B clean test package` | **PASS** (exit 0) | **32 tests**, 0 failures, 0 errors, 0 skipped; Java 25 fat JAR packaged |
+| Testcontainers `-Pintegration-test verify` | **PASS** (exit 0) | **3 tests** (`PostgresPostgisIT`, `RiderGeoRedisIT`, `DispatchStreamRedisIT`), 0 failures |
+| `frontend`: `npm test && npm run build` | **PASS** (exit 0) | **2 Vitest tests** passed + TypeScript `tsc -b` & Vite `dist/` bundle succeeded |
+| `docker compose up -d` | **PASS** (exit 0) | `tomatolive-postgres` (`postgis:16-3.4-alpine`), `tomatolive-redis` (`7.4-alpine`), `tomatolive-api` `UP` |
+| Live API & Security verification (`verify_live_apis.py`) | **PASS** (exit 0) | Eval auth, idempotency, HMAC webhooks + replay, state machine, concurrent accept `[200,409]`, SSE, grounded AI support, CORS `200` |
+| 30s Timeout, 60s Offline & AI Delay (`verify_scenarios_5_6.py`) | **PASS** (exit 0) | 30s offer timeout + late `409 OFFER_EXPIRED` + reassignment, `>76s` offline rider exclusion, `RIDER_ASSIGNMENT_DELAY` & `NO_RIDER_AVAILABLE` |
+| Isolated 200-Order / 100-Rider simulation (`--lat 22.5726 --lng 88.3639`) | **PASS** (local Docker) | **`200/200` assigned in `38.45 s`**, `0` pending, `0` failed, **`0` duplicates, `0` capacity violations** |
+| Isolated 300-Order / 100-Rider 120s stress (`--stress --lat 17.3850 --lng 78.4867`) | **PASS** (local Docker) | **`300/300` assigned in `129.67 s`**, `0` pending, `0` failed, **`0` duplicates, `0` capacity violations**, avg **`481.4 ms`**, max **`2,659.6 ms`** |
+| `production` profile container check | **PASS** | Booted with `SPRING_PROFILES_ACTIVE=production`, `EVAL_ACTORS_ENABLED=true`, `WEBHOOK_SECRET=whsec_aiopen_r2_test`; `/actuator/health` returned `UP` |
+| Public HTTPS URL & Vercel deploy | **PENDING USER APPROVAL** | No cloud resources provisioned or public URL tested without explicit approval |
 
-- **Command:** `mvn -B clean test`
-- **Environment:** Eclipse Temurin `25.0.5.1`; Maven `3.9.9`
-- **Result:** **19 / 19 passed** (`Failures: 0, Errors: 0, Skipped: 0`)
-- **Package check:** `mvn -B package -DskipTests` — passed.
-- **Whitespace check:** `git diff --check` — passed.
-- **Warnings:** Spring Boot test `@MockBean` is deprecated for removal; Java 25 also reports Jansi restricted-native-access, Guava `Unsafe`, and dynamic Java-agent-loading warnings. No warning failed the build.
-- **Database/Redis scope:** The automated suite uses H2 in PostgreSQL mode and mocked Redis. It does not replace verification against real PostgreSQL/PostGIS and Redis.
-- **Test Classes:**
-  1. `OrderStateMachineAndIdempotencyTest` (3 tests): Role/JWT/ownership enforcement, concurrent duplicate `Idempotency-Key` race (`6` threads -> `1` order created, payload mismatch -> `409`), payment-before-accept gate & illegal transitions.
-  2. `PaymentWebhookSecurityTest` (1 test): Invalid signature (`401`), expired signature (`401`), wrong amount (`400`), valid signature (`200 PROCESSED`), duplicate delivery (`200 ALREADY_PROCESSED`), tampered replay (`409`).
-  3. `DispatchRaceIntegrationTest` (6 tests): Two riders accepting same order (`1` winner), single rider exceeding capacity (`2/3` succeed), timeout vs accept race, duplicate dispatch events, offline rider rejection, and `100` riders / `300` orders concurrent dispatch.
-  4. `TrackingAndSupportIntegrationTest` (1 test): Full lifecycle (`POST /api/riders/{id}/location`, stale ping `409`, order -> pay -> accept -> ready -> offer -> accept -> pickup -> `/api/support/ask` deterministic fallback and ownership check -> deliver -> terminal-order SSE status and ETA snapshot).
-  5. `BonusAndContractVerificationTest` (3 tests): `/v3/api-docs`, `/docs`, `/actuator/health`, Bonus 1 batch compatibility, and `ProductionSecurityValidator` secret checks.
-  6. `CloudServiceUrlsTest` (5 tests): Cloud Postgres and Redis URL conversion, TLS handling, unchanged local JDBC URLs, and malformed database URL rejection.
+### Surefire suite breakdown (32 tests, `target/surefire-reports/*.txt`)
 
----
+| Test suite | Tests |
+|---|---:|
+| `BonusAndContractVerificationTest` | 3 |
+| `ClientAddressResolverTest` | 2 |
+| `RateLimitFilterTest` | 1 |
+| `TokenBucketStoreTest` | 3 |
+| `CloudServiceUrlsTest` | 5 |
+| `DispatchRaceIntegrationTest` | 6 |
+| `EvalActorsAuthorizationTest` | 1 |
+| `MenuPricingIntegrationTest` | 4 |
+| `OrderStateMachineAndIdempotencyTest` | 3 |
+| `PaymentWebhookSecurityTest` | 1 |
+| `AiSupportPrivacyTest` | 2 |
+| `TrackingAndSupportIntegrationTest` | 1 |
+| **Total** | **32 passed, 0 failed, 0 errors, 0 skipped** |
 
-## 2. Live Docker Compose Verification (`PostgreSQL 16 + PostGIS 3.4 + Redis 7.4`)
+### Testcontainers Failsafe IT breakdown (3 tests against disposable PostGIS 16 & Redis 7.4)
 
-- **Flyway & Spatial Schema:** `V1__init_schema.sql` applied cleanly (`installed_rank=1`, `success=true`), `PostGIS 3.4 USE_GEOS=1 USE_PROJ=1 USE_STATS=1`, `20` tables in `public` schema.
-- **Health & OpenAPI:** `/actuator/health` (`UP`, `db: UP`, `redis: 7.4.12 UP`, `dispatchWorker: PONG`), `/docs` (`200`), `/v3/api-docs` (`200`).
-- **Redis GEO & Consumer Group:** Provisioned riders indexed immediately in `tomatolive:riders:geo`; `dispatch-workers` consumer group active with `pending: 0`, `lag: 0`.
-- **Resilience & Edge-Case Scenarios:**
-  - **Simultaneous Rider Acceptance (6 concurrent threads):** `[409, 200, 409, 409, 409, 409]` -> **1 winner, 0 double assignments**.
-  - **Duplicate Redis Stream Messages (`XADD` duplicate `orderId`):** Created exactly **1** `PENDING` offer.
-  - **Expired Offer & Next-Rider Selection:** Expiring offer 1 triggered `OfferTimeoutWorker` to dispatch to rider 2 automatically; late accept on offer 1 returned **`409`**.
-  - **Worker Restart Recovery (`docker compose restart app`):** API recovered and dispatched pending order cleanly.
-  - **Redis Temporary Interruption (`docker compose pause redis` -> `READY` -> `unpause`):** `POST /api/orders/{id}/status` (`READY`) returned `200` non-blocking while Redis was paused; PostgreSQL `dispatch_jobs` outbox automatically dispatched the order once Redis unpaused.
+- `DispatchStreamRedisIT.publishedDispatchMessageEntersPendingListAndAcknowledgementClearsIt`: **PASS**
+- `PostgresPostgisIT.migratedPostgisDatabaseConnectsAndValidatesApplicationSchema`: **PASS** (verifies Flyway `V1` & `V2`, `postgis`, `ST_DWithin`, `idx_riders_geog`, `idx_restaurants_geog`)
+- `RiderGeoRedisIT.findsNearbyRiderFromRedisGeoAndExcludesDistantRider`: **PASS**
 
----
+### Real Docker Compose Load & Concurrency Output (`24 December 2026`, isolated city coordinates)
 
-## 3. Load & Concurrent Dispatch Stress-Test Results (Real PostgreSQL + Redis)
+**Isolated 200-Order Simulation (`--orders 200 --riders 100 --lat 22.5726 --lng 88.3639`):**
+- Elapsed time: `38.45 s`
+- Total orders created: `200`, Failed: `0`
+- Orders successfully assigned: `200`, Still pending: `0`
+- Acceptance conflicts (409): `0`, Duplicate assignments: `0`, Rider capacity violations: `0`
+- Dispatch latency: Avg `19,810.8 ms`, P95 `26,369.6 ms`, Max `27,372.1 ms`
 
-| Scenario | Total Orders | Created | READY | Assigned | Delivered | Pending | Expired Offers | Retried Jobs | Failed / DLQ | Avg Latency | P95 Latency | Max Latency | Total Time | Duplicate Assignments | Capacity Violations |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **100 orders / 100 riders** | 100 | 100 | 100 | 100 | 100 | 0 | 0 | 0 | 0 / 0 | 14,692.9 ms | 21,602.4 ms | 22,043.2 ms | 29.67 s | **0** | **0** |
-| **200 orders / 100 riders** | 200 | 200 | 200 | 200 | 200 | 0 | 0 | 0 | 0 / 0 | 6,060.4 ms | 10,884.6 ms | 11,558.3 ms | 20.81 s | **0** | **0** |
-| **300 orders / 100 riders** | 300 | 300 | 300 | 300 | 300 | 0 | 0 | 0 | 0 / 0 | 5,286.3 ms | 8,480.1 ms | 9,126.7 ms | 18.68 s | **0** | **0** |
+**Isolated 300-Order / 100-Rider Stress Simulation (`--stress --lat 17.3850 --lng 78.4867`, 120s window):**
+- Elapsed time: `129.67 s`
+- Total orders created: `300`, Failed: `0`
+- Orders successfully assigned: `300`, Still pending: `0`
+- Acceptance conflicts (409): `0`, Duplicate assignments: `0`, Rider capacity violations: `0`
+- Dispatch latency: Avg **`481.4 ms`**, P95 **`1,071.0 ms`**, Max **`2,659.6 ms`**
+- Database & Redis Invariants: `duplicate_active_assignments = 0`, `rider_capacity_violations = 0`, Redis Stream `tomatolive:dispatch:orders` (`dispatch-workers`) `pending = 0`, `lag = 0`
 
-- **Final Redis Queue State (`tomatolive:dispatch:orders` / `dispatch-workers`):** `pending: 0`, `lag: 0`, `entries-read: 607`.
+> **Root-cause note on earlier non-isolated run (`198/200` + `301` carryover):** In the earlier non-isolated run, sequential runs shared Bengaluru `(12.9716, 77.5946)` within the 60s rider online TTL window. Idle riders from the preceding script remained eligible in Redis GEO, received initial offers (34 expired after 30s), pushed 2 orders past the 200-order batch's 35s drain timer, and 1 leftover order was subsequently picked up by a rider from the next run (`301`). Running each batch in an isolated geofenced zone (`--lat`/`--lng`) eliminated cross-test rider overlap completely (`200/200` and `300/300`).
 
-### Honest Performance Limitations
-- The `100x100`, `200x100`, and `300x100` runs prove burst concurrency safety and correctness (`0` double assignments, `0` capacity violations) on a single Docker host. They do **not** alone prove sustained 50,000 orders/day multi-region production SLA without multi-day soak testing and external managed DB/Redis sizing.
-- Initial warm-up latency on the first `100x100` burst (`avg 14.69 s`) reflects JVM/HikariCP/Hibernate cold-start and client polling intervals, improving to `avg 5.29 s` (`P95 8.48 s`) on the `300x100` burst once warmed up.
+## Realistic Performance Notes
+
+- Results above reflect a single-host Docker Compose setup on a developer laptop (WSL2 + PostgreSQL 16/PostGIS + Redis 7.4). They verify concurrency safety and end-to-end async queue drain under 300 orders / 100 riders, **not** multi-region 50,000 orders/day production SLAs.
+- External LLM provider integration (`AI_API_KEY`) was not invoked; AI support was verified on the grounded `deterministic_grounded` path.

@@ -23,6 +23,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -178,6 +180,21 @@ public class EvalActorsService {
         }
 
         return new EvalActorsResponse(riderActors, restaurantActors, customerActors);
+    }
+
+    public void requireProvisioningAccess(String suppliedSecret) {
+        if (!properties.getEval().isActorsEnabled()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "EVAL_DISABLED",
+                    "Evaluation actor generation is disabled in this environment.");
+        }
+        String expectedSecret = properties.getEval().getActorsSecret();
+        if (expectedSecret == null || expectedSecret.isBlank()
+                || suppliedSecret == null
+                || !MessageDigest.isEqual(expectedSecret.getBytes(StandardCharsets.UTF_8),
+                suppliedSecret.getBytes(StandardCharsets.UTF_8))) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "EVAL_AUTH_REQUIRED",
+                    "A valid X-Eval-Secret header is required.");
+        }
     }
 
     private UserEntity buildUser(UUID id, String email, String hash, RoleEntity role, RoleName roleName) {

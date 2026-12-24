@@ -14,11 +14,16 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    private static final Pattern TRACKING_PATH =
+            Pattern.compile("^/api/orders/([0-9a-fA-F-]{36})/track$");
     private final JwtService jwtService;
 
     public JwtAuthenticationFilter(JwtService jwtService) {
@@ -33,6 +38,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (token != null && SecurityContextHolder.getContext().getAuthentication() == null) {
             try {
                 Claims claims = jwtService.parseAndValidate(token);
+                if (!isTokenAllowedForRequest(claims, request)) {
+                    filterChain.doFilter(request, response);
+                    return;
+                }
                 UUID userId = UUID.fromString(claims.getSubject());
                 UUID actorId = UUID.fromString(claims.get("actorId", String.class));
                 String email = claims.get("email", String.class);
@@ -55,12 +64,41 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith("Bearer ")) {
             return header.substring(7).trim();
         }
-        if ("GET".equalsIgnoreCase(request.getMethod()) && request.getRequestURI().endsWith("/track")) {
-            String queryToken = request.getParameter("token");
-            if (queryToken != null && !queryToken.isBlank()) {
-                return queryToken.trim();
+        if (isTrackingRequest(request)) {
+            jakarta.servlet.http.Cookie[] cookies = request.getCookies();
+            if (cookies != null) {
+                return Arrays.stream(cookies)
+                        .filter(cookie -> "TOMATO_TRACKING".equals(cookie.getName()))
+                        .map(jakarta.servlet.http.Cookie::getValue)
+                        .findFirst()
+                        .orElse(null);
             }
         }
         return null;
+    }
+
+    private boolean isTokenAllowedForRequest(Claims claims, HttpServletRequest request) {
+        String tokenUse = claims.get("token_use", String.class);
+        if (tokenUse == null) {
+            return true;
+        }
+        if (!"tracking".equals(tokenUse) || !isTrackingRequest(request)) {
+            return false;
+        }
+        Matcher matcher = TRACKING_PATH.matcher(request.getRequestURI());
+        if (!matcher.matches()) {
+            return false;
+        }
+        try {
+            return UUID.fromString(matcher.group(1))
+                    .equals(UUID.fromString(claims.get("track_order_id", String.class)));
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    private boolean isTrackingRequest(HttpServletRequest request) {
+        return "GET".equalsIgnoreCase(request.getMethod())
+                && TRACKING_PATH.matcher(request.getRequestURI()).matches();
     }
 }

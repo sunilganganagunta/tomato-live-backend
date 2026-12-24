@@ -4,6 +4,8 @@
 
 Tomato Live is structured as a **single deployable Spring Boot 3.5.16 modular monolith** (`com.tomatolive.*`) with strict package boundaries, PostgreSQL/PostGIS as the ACID source of truth, Redis for low-latency GEO indexing and asynchronous Redis Streams queueing, and independent `@Scheduled` background workers.
 
+> **Runtime status:** This document describes the inspected source and configuration, not a currently running deployment. Java 25 tests and packaging passed; the Docker Linux engine was unavailable, so real PostgreSQL/PostGIS, Redis, and public behavior were not verified in the latest audit. The proposed Render Key Value service is Valkey 8 rather than the local Redis 7.4 image.
+
 ```mermaid
 flowchart TB
     Clients["Clients: Customers, Restaurants, Riders, Payment Gateway"]
@@ -82,3 +84,7 @@ sequenceDiagram
 - **Outbox + Redis Streams Dual Safety:** Every `READY` transition writes a `dispatch_jobs` (`QUEUED`) row inside the same PostgreSQL transaction as the order state update. Even if Redis is temporarily paused or unreachable, `DispatchStreamWorker.recoverAndRetryJobs()` polls `QUEUED`/`EXHAUSTED` jobs from PostgreSQL and dispatches them as soon as Redis recovers.
 - **Pending Entries List (PEL) Recovery:** Unacknowledged Redis Stream messages idle for `>= 15s` (e.g., worker crash mid-execution) are reclaimed via `XCLAIM`.
 - **Graceful Shutdown:** `server.shutdown: graceful` with `30s` drain window lets in-flight HTTP/DB transactions finish cleanly before container exit.
+- **SSE limitation:** Subscribers are held in application memory, the configured emitter timeout is 30 minutes, and no periodic heartbeat is implemented. Test proxy idle timeouts and reconnect behavior before relying on long-lived cloud streams.
+- **Evaluation endpoint:** `/api/eval/actors` requires an `X-Eval-Secret`, is rate-limited per resolved client IP, and is disabled by default in production. Enabling it in production requires a unique 32-byte `EVAL_ACTORS_SECRET`.
+- **SSE authentication:** Browser `EventSource` uses a short-lived HttpOnly JWT cookie scoped to one order's tracking path. The endpoint still enforces customer ownership/admin access; query-string JWTs are not accepted.
+- **AI privacy:** Optional provider requests receive a minimized status/payment/ETA/delay-category context, not delivery addresses or exact rider coordinates. Exact-location questions use the deterministic local answer.

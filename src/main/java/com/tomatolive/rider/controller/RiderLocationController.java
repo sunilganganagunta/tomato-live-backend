@@ -6,6 +6,7 @@ import com.tomatolive.rider.dto.RiderDtos.LocationUpdateRequest;
 import com.tomatolive.rider.dto.RiderDtos.LocationUpdateResponse;
 import com.tomatolive.rider.service.RiderLocationService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -17,6 +18,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/riders")
 @Tag(name = "Riders", description = "Rider live location pings and availability")
+@SecurityRequirement(name = "bearerAuth")
 public class RiderLocationController {
 
     private final RiderLocationService riderLocationService;

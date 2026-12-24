@@ -67,6 +67,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/restaurants", "/api/restaurants/*/menu").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/payments/webhook").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/eval/actors").permitAll()
                         .requestMatchers("/docs", "/docs/**", "/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll()
@@ -87,9 +88,11 @@ public class SecurityConfig {
                 .filter(s -> !s.isEmpty() && !"*".equals(s))
                 .toList();
         if (!origins.isEmpty()) {
-            config.setAllowedOrigins(origins);
+            config.setAllowedOriginPatterns(origins);
             config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
-            config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID"));
+            config.setAllowedHeaders(List.of(
+                    "Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID",
+                    "X-Eval-Secret", "Accept", "Cache-Control", "Last-Event-ID"));
             config.setAllowCredentials(false);
             config.setMaxAge(3600L);
         }

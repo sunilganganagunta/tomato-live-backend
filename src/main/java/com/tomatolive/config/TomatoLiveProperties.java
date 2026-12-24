@@ -3,6 +3,8 @@ package com.tomatolive.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
+import java.math.BigDecimal;
+
 @Configuration
 @ConfigurationProperties(prefix = "tomatolive")
 public class TomatoLiveProperties {
@@ -14,6 +16,7 @@ public class TomatoLiveProperties {
     private Tracking tracking = new Tracking();
     private Ai ai = new Ai();
     private RateLimit rateLimit = new RateLimit();
+    private Pricing pricing = new Pricing();
 
     public Security getSecurity() { return security; }
     public void setSecurity(Security security) { this.security = security; }
@@ -29,6 +32,18 @@ public class TomatoLiveProperties {
     public void setAi(Ai ai) { this.ai = ai; }
     public RateLimit getRateLimit() { return rateLimit; }
     public void setRateLimit(RateLimit rateLimit) { this.rateLimit = rateLimit; }
+    public Pricing getPricing() { return pricing; }
+    public void setPricing(Pricing pricing) { this.pricing = pricing; }
+
+    public static class Pricing {
+        private BigDecimal taxRatePercent = BigDecimal.ZERO;
+        private BigDecimal deliveryFee = BigDecimal.ZERO;
+
+        public BigDecimal getTaxRatePercent() { return taxRatePercent; }
+        public void setTaxRatePercent(BigDecimal taxRatePercent) { this.taxRatePercent = taxRatePercent; }
+        public BigDecimal getDeliveryFee() { return deliveryFee; }
+        public void setDeliveryFee(BigDecimal deliveryFee) { this.deliveryFee = deliveryFee; }
+    }
 
     public static class Security {
         private String jwtSecret;
@@ -52,9 +67,12 @@ public class TomatoLiveProperties {
 
     public static class Eval {
         private boolean actorsEnabled = false;
+        private String actorsSecret = "";
 
         public boolean isActorsEnabled() { return actorsEnabled; }
         public void setActorsEnabled(boolean actorsEnabled) { this.actorsEnabled = actorsEnabled; }
+        public String getActorsSecret() { return actorsSecret; }
+        public void setActorsSecret(String actorsSecret) { this.actorsSecret = actorsSecret; }
     }
 
     public static class Dispatch {
@@ -94,11 +112,19 @@ public class TomatoLiveProperties {
     public static class Tracking {
         private double avgSpeedKmh = 25.0;
         private long sseTimeoutMs = 1800000L;
+        private long sessionTokenExpirationMs = 120000L;
+        private boolean secureCookie;
 
         public double getAvgSpeedKmh() { return avgSpeedKmh; }
         public void setAvgSpeedKmh(double avgSpeedKmh) { this.avgSpeedKmh = avgSpeedKmh; }
         public long getSseTimeoutMs() { return sseTimeoutMs; }
         public void setSseTimeoutMs(long sseTimeoutMs) { this.sseTimeoutMs = sseTimeoutMs; }
+        public long getSessionTokenExpirationMs() { return sessionTokenExpirationMs; }
+        public void setSessionTokenExpirationMs(long sessionTokenExpirationMs) {
+            this.sessionTokenExpirationMs = sessionTokenExpirationMs;
+        }
+        public boolean isSecureCookie() { return secureCookie; }
+        public void setSecureCookie(boolean secureCookie) { this.secureCookie = secureCookie; }
     }
 
     public static class Ai {
@@ -122,8 +148,11 @@ public class TomatoLiveProperties {
 
     public static class RateLimit {
         private boolean enabled = true;
+        private String trustedProxies = "";
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public String getTrustedProxies() { return trustedProxies; }
+        public void setTrustedProxies(String trustedProxies) { this.trustedProxies = trustedProxies; }
     }
 }

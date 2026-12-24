@@ -1,179 +1,164 @@
-# Tomato Live — 60+ Project-Specific Interview Questions & Preparation Guide
+# Tomato Live - 140 Interview Questions and Short Answers
 
----
+Use these as learning prompts, not memorized claims. If a capability was not personally implemented, describe what the project does rather than claiming individual authorship. Performance and cloud behavior must be described only with verified evidence.
 
-## Quick Pitches
+## A. 50 project and backend technical questions
 
-### 2-Minute Introduction
-> "I built **Tomato Live**, an order dispatch and live tracking backend in **Java 25 and Spring Boot 3**, backed by **PostgreSQL with PostGIS** and **Redis**. The hardest engineering problems in food delivery are preventing duplicate orders, avoiding double rider assignments under concurrency, handling 5-second rider GPS pings without melting the database, and keeping AI customer support grounded in backend state. In Tomato Live, marking an order `READY` returns immediately and enqueues a job to **Redis Streams**. Background workers look up nearby online riders in **Redis GEO**, fan out 30-second expiring offers fairly, and use **PostgreSQL row-level locks (`FOR UPDATE`)**, atomic conditional capacity updates, and partial unique indexes as the final source of truth. Customers track live coordinates and dynamic ETA via **Server-Sent Events (SSE)**, payments are protected with **raw-body HMAC-SHA256** and replay checks, and AI support uses six authorized backend tools with a deterministic fallback."
+1. **What problem does Tomato Live address?** It models reliable food-order progress, rider dispatch, live tracking, and customer support.
+2. **Why is order idempotency important?** It prevents client retries from accidentally creating duplicate orders.
+3. **How is an idempotency key scoped?** The database record is scoped to the customer and key, with a payload hash.
+4. **What happens when the same key has a different payload?** The service rejects it with `409 IDEMPOTENCY_CONFLICT`.
+5. **How is the order total handled?** The order service validates item input and computes/persists the amount using `BigDecimal`.
+6. **What is an order state machine?** A rule set that allows only approved transitions such as `PLACED` to `ACCEPTED`.
+7. **Why can a restaurant not accept an unpaid order?** The state machine checks the payment state before allowing acceptance.
+8. **What does a database transaction provide?** Related writes succeed together or roll back together.
+9. **Why publish dispatch after commit?** A worker should not receive a ready-order event before the database commit is visible.
+10. **What is the dispatch outbox used for?** It keeps a durable database record that recovery workers can retry if Redis is unavailable.
+11. **What is a partial unique index?** A unique constraint that applies only to rows matching a condition, such as active assignments.
+12. **How does the app prevent two active riders for one order?** It combines row locks with a partial unique database index.
+13. **How does the app enforce rider capacity?** A conditional database update reserves capacity only when the current count is below the limit.
+14. **Why is Redis not the final authority for assignment?** Cache state can expire or be stale; database constraints protect durable business invariants.
+15. **What is `FOR UPDATE`?** A row lock that serializes concurrent transactions changing the same record.
+16. **What is `SKIP LOCKED` useful for?** A worker can process other eligible rows instead of waiting for rows another worker owns.
+17. **What is Redis GEO used for?** Keeping current rider coordinates and retrieving nearby candidates efficiently.
+18. **What does PostGIS add?** Spatial database types and functions; the migration enables the extension.
+19. **How are offline riders detected?** A scheduled job marks riders stale after the configured 60-second threshold.
+20. **Why selectively store GPS history?** It reduces frequent database writes while Redis retains the latest point.
+21. **What does a Redis Stream consumer group provide?** Multiple workers can share messages with acknowledgement and pending-message tracking.
+22. **What is a Pending Entries List?** Redis's list of delivered but not yet acknowledged stream messages.
+23. **What is a dead-letter stream?** A place for work that exceeded its retry budget so it can be inspected later.
+24. **What happens after an offer expires?** A scheduled worker expires it and re-enqueues the order for another rider.
+25. **How is acceptance safe against timeout races?** Both paths lock the offer row and re-check its status and expiry.
+26. **What does SSE provide?** Server-to-client updates over a long-lived HTTP response.
+27. **What SSE events does the code emit?** Order status, rider location, and ETA updates.
+28. **How is an SSE subscription authorized?** The tracking service checks order ownership or admin role before subscribing.
+29. **How is ETA calculated?** It uses Haversine distance, configured average speed, prep time, and a surge adjustment.
+30. **Is that ETA a road-route prediction?** No; it is a straight-line estimate, not live road-routing data.
+31. **How does webhook HMAC work here?** The service signs/verifies the timestamp and exact raw request body with a shared secret.
+32. **Why keep the raw body bytes?** Re-serializing JSON could change whitespace or key order and invalidate the signature.
+33. **How are old webhook requests rejected?** The timestamp must fall within the configured tolerance window.
+34. **How are duplicate webhook deliveries handled?** Event IDs and payload hashes are stored so the same event is not processed twice.
+35. **What is a JWT?** A signed token carrying identity and authorization claims for API requests.
+36. **What is role-based access control?** Permissions depend on roles such as customer, restaurant, rider, or admin.
+37. **Why check ownership in service code?** A valid token alone must not grant access to another person's order.
+38. **How are passwords stored?** The application uses BCrypt hashes rather than storing plain-text passwords.
+39. **What is the standard API error shape?** A response includes a success flag, error code/message, and timestamp.
+40. **What does the rate limiter currently cover?** Login, order creation, rider location, support, payment webhooks, and evaluator actor provisioning. Buckets are bounded and per application instance.
+41. **How is evaluation actor creation protected?** It requires an `X-Eval-Secret`, is IP-rate-limited using trusted proxy configuration, and is disabled by default in production.
+42. **How many actors can the evaluation request create?** Its field limits allow up to 500 riders, 200 restaurants, and 500 customers.
+43. **How does AI support obtain order facts?** It calls backend tools that enforce the caller's access to the order.
+44. **What happens when the AI API key is absent?** A deterministic backend-grounded answer is returned.
+45. **Was an external LLM provider verified?** No external provider was configured or tested in the latest validation.
+46. **What is Flyway's role?** It applies versioned database migrations during application startup.
+47. **What does Hibernate schema validation do?** It checks entity mappings against the migrated schema instead of creating it.
+48. **What do the current 19 tests prove?** Application behavior under the test profile; they use H2 and mocked Redis.
+49. **Do those tests prove real PostGIS and Redis Streams?** No; those require a real service integration run.
+50. **What is the verified performance result?** No load result is claimed in this audit; the Docker engine was unavailable.
 
-### 5-Minute Technical Explanation
-1. **Architecture:** Modular monolith (`auth`, `order`, `payment`, `rider`, `dispatch`, `tracking`, `support`, `ops`) — single deployable JAR/Docker image with independent `@Scheduled` workers (`DispatchStreamWorker`, `OfferTimeoutWorker`, `RiderOfflineSweepJob`).
-2. **Order Integrity:** `POST /api/orders` requires `Idempotency-Key`, hashes the payload (`SHA-256`), and uses a unique DB constraint `(customer_id, idempotency_key)` + `PROPAGATION_REQUIRES_NEW` to handle concurrent duplicate requests safely. `OrderStateMachine` blocks `ACCEPTED` until `payment_status == PAID`.
-3. **High-Frequency GPS & Async Dispatch:** 5-second rider pings write to Redis GEO (`O(log N)`) and only snapshot to `rider_locations` every 60s or 250m. `DispatchEngineService` checks `(activeOrderCount + pendingOffers) < capacity` to prevent head-of-line offer flooding across 100+ riders.
-4. **Concurrency & Fault Tolerance:** `OfferManagementService.acceptOffer` locks offer -> order -> rider (`FOR UPDATE`), reserves capacity atomically, and commits a unique active assignment. Dual outbox (`dispatch_jobs` table + Redis Streams PEL `XCLAIM`) guarantees recovery across worker restarts or temporary Redis outages.
-5. **Realtime, Payments & AI:** Order-scoped `SseEmitter` streams, raw `byte[]` HMAC-SHA256 webhook verification with 300s tolerance, and `SupportToolsService` + `DelayClassificationService` with explicit `llm_used` tracking.
+## B. 20 Java and Spring Boot questions
 
----
+1. **Why Java 25?** It is the selected LTS runtime and the project's configured compilation target.
+2. **Where is the Java version set?** In `pom.xml`; Docker build and runtime stages also use Temurin 25.
+3. **What is a Java record?** A concise immutable data carrier used for many API DTOs.
+4. **What is dependency injection?** Spring creates and supplies collaborators instead of each class manually constructing them.
+5. **Why constructor injection?** It makes required dependencies explicit and supports immutable fields and testing.
+6. **What does `@Service` mean?** It marks a class as a Spring-managed business-logic component.
+7. **What does `@Transactional` do?** It executes method database operations in a transaction boundary.
+8. **What is propagation `REQUIRES_NEW` for?** It creates a separate transaction for a particular operation; the order path uses a new transaction around persistence.
+9. **What is an event listener with `AFTER_COMMIT`?** It handles an event only after the current transaction commits successfully.
+10. **What is `@Scheduled` used for?** It runs periodic jobs such as offer expiry and offline rider sweeps.
+11. **What is `@RestControllerAdvice`?** Centralized handling that maps application exceptions to HTTP responses.
+12. **How does Bean Validation work?** DTO constraints are checked when the request uses `@Valid`.
+13. **What is Spring Security's filter chain?** Ordered request filters that authenticate and authorize HTTP traffic.
+14. **Why use a stateless JWT API?** Requests carry signed identity rather than relying on a server-side web session.
+15. **What does Spring Data JPA provide?** Repository abstractions for common persistence queries and entity operations.
+16. **Why set `open-in-view` false?** It discourages lazy database queries during response serialization after a service operation ends.
+17. **What does Actuator provide?** Operational endpoints such as application health and info.
+18. **What is an `SseEmitter`?** Spring MVC's mechanism for writing server-sent events to a client response.
+19. **What are virtual threads?** Lightweight Java threads that can simplify high-concurrency blocking tasks; they do not make every operation faster automatically.
+20. **How do you validate a Java change?** Run focused tests first, then the Maven test/package commands under Java 25.
 
-## 62 Project-Specific Interview Questions & Answers
+## C. 15 SQL and database questions
 
-### Java & Spring Boot (Q1–Q8)
-1. **Why Java 25 for Tomato Live?**
-   *Simple:* Java 25 is the latest LTS release and gives records for immutable DTOs, switch expressions, virtual threads, and newer runtime improvements.
-   *Code:* `OrderDtos.java` uses Java records (`OrderResponse`), and `LiveTrackingService` uses `Executors.newVirtualThreadPerTaskExecutor()` for non-blocking initial SSE delivery.  
-   *Example:* Sending initial SSE state concurrently without creating heavy OS threads. *Follow-up:* When do virtual threads pin? Inside `synchronized` blocks doing blocking I/O.
-2. **Why a modular monolith instead of microservices?**  
-   *Simple:* One deployable unit avoids network latency and distributed transactions while keeping clean module boundaries.  
-   *Code:* Separate packages under `com.tomatolive.*` (`auth`, `order`, `dispatch`, `tracking`, `support`).  
-   *Follow-up:* How would you extract `dispatch` later? It already communicates via `OrderReadyEvent` + Redis Streams.
-3. **Why `open-in-view: false` in `application.yml`?**  
-   *Simple:* Prevents accidental lazy SQL queries during JSON serialization after the service transaction closes.  
-   *Code:* `spring.jpa.open-in-view: false` in `application.yml`, forcing explicit loading inside `@Transactional` methods.
-4. **What does `server.shutdown: graceful` do?**  
-   *Simple:* Lets active HTTP requests finish (up to `30s`) on `SIGTERM` instead of dropping connections mid-transaction.  
-   *Code:* `application.yml` lines 3 & 9.
-5. **How does `GlobalExceptionHandler` keep API errors consistent?**  
-   *Simple:* `@RestControllerAdvice` catches domain `ApiException`, validation errors, and DB conflicts, returning `{success: false, error: {code, message}, timestamp}`.  
-   *Code:* `com.tomatolive.common.exception.GlobalExceptionHandler`.
-6. **Why did you use `BigDecimal` instead of `double` for money?**  
-   *Simple:* Floating-point `double` has binary rounding errors (`0.1 + 0.2 != 0.3`), while `BigDecimal` is exact.  
-   *Code:* `OrderEntity.total` (`NUMERIC(12, 2)`), `PaymentEntity.amount`.
-7. **What is `@TransactionalEventListener(phase = AFTER_COMMIT)` solving?**  
-   *Simple:* Ensures we only push to Redis Streams after PostgreSQL commits the `READY` order.  
-   *Code:* `DispatchQueuePublisher.onOrderReady`. *Follow-up:* What if Redis is down right after commit? `DispatchStreamWorker` recovers from `dispatch_jobs`.
-8. **How does `ProductionSecurityValidator` protect cloud deployments?**  
-   *Simple:* Runs at startup (`@PostConstruct`) and crashes boot if the `production` profile uses local dev or placeholder secrets.  
-   *Code:* `com.tomatolive.config.ProductionSecurityValidator`.
+1. **Why PostgreSQL?** It provides transactions, constraints, row locking, indexing, and extensions needed by the project.
+2. **What is PostGIS?** A PostgreSQL extension for spatial types and queries.
+3. **What does Flyway migration `V1` do?** It enables PostGIS and creates the application's initial tables, indexes, and constraints.
+4. **Why use a unique constraint for idempotency?** It handles concurrent requests that both pass an earlier application-level read.
+5. **What is a foreign key?** A database rule that prevents references to missing related rows.
+6. **What is a check constraint?** A database rule that rejects values outside an invariant, such as rider capacity bounds.
+7. **What is a partial index?** An index covering only rows that match a `WHERE` condition.
+8. **What is row-level locking?** Locking selected rows to coordinate concurrent updates without locking the whole table.
+9. **Why use `FOR UPDATE SKIP LOCKED` for work queues?** Competing workers can claim different available rows without waiting on each other.
+10. **What does ACID stand for?** Atomicity, consistency, isolation, and durability.
+11. **Why use `BigDecimal` for money?** It avoids binary floating-point rounding in currency calculations.
+12. **What does an index trade off?** Faster reads at the cost of storage and extra work on writes.
+13. **Why paginate order listings?** To bound response size and avoid loading all records at once.
+14. **What is connection pooling?** Reusing a bounded set of database connections rather than opening one for every request.
+15. **Has the migration been tested on a live database in this audit?** No; the local Docker engine was unavailable.
 
-### REST APIs, Validation & Rate Limiting (Q9–Q14)
-9. **How do you validate incoming DTOs?**  
-   *Simple:* Bean Validation annotations (`@NotNull`, `@NotBlank`, `@Min`, `@Max`, `@Email`) triggered by `@Valid`.  
-   *Code:* `OrderDtos.CreateOrderRequest`, `AuthDtos.RegisterRequest`.
-10. **How do you validate GPS coordinates beyond null checks?**  
-    *Simple:* `GeoUtils.validateCoordinates` rejects `NaN`, `Infinity`, latitudes outside `[-90, 90]`, and longitudes outside `[-180, 180]`.  
-    *Code:* `com.tomatolive.common.util.GeoUtils`.
-11. **How does `RateLimitFilter` work?**  
-    *Simple:* In-memory per-identity token buckets limit bursts on login, orders, location pings, AI support, and webhooks.  
-    *Code:* `com.tomatolive.common.ratelimit.RateLimitFilter` returns `429 RATE_LIMIT_EXCEEDED` with `Retry-After: 5`.
-12. **Why is the payment webhook rate limit higher (600/min)?**  
-    *Simple:* Payment gateways legitimately retry webhooks during traffic spikes; dropping retries delays order acceptance.
-13. **How does `CorrelationIdFilter` help debugging?**  
-    *Simple:* Reads or generates `X-Correlation-ID`, stores it in SLF4J `MDC`, and returns it in every response header.  
-    *Code:* `com.tomatolive.common.filter.CorrelationIdFilter`.
-14. **Why is `GET /api/orders` paginated?**  
-    *Simple:* Prevents loading thousands of rows into memory at once using Spring Data `Pageable` (`@PageableDefault(size = 20)`).  
-    *Code:* `OrderController.listOrders`.
+## D. 15 Redis and distributed-systems questions
 
-### JWT & Spring Security (Q15–Q21)
-15. **What claims are stored inside the JWT?**  
-    *Simple:* `sub` (`userId`), `actorId` (customer/restaurant/rider UUID), `email`, `role`, `iat`, and `exp`.  
-    *Code:* `JwtService.generateToken`.
-16. **Why store both `userId` and `actorId` in the JWT?**  
-    *Simple:* Ownership checks compare `caller.getActorId()` directly to `order.getCustomerId()` or `riderId` without an extra DB lookup per request.
-17. **How are passwords stored?**  
-    *Simple:* Salted adaptive one-way hash via `BCryptPasswordEncoder`.  
-    *Code:* `SecurityConfig.passwordEncoder`, `AuthService.register`.
-18. **How do you prevent privilege escalation at signup?**  
-    *Simple:* `AuthService.register` explicitly forbids `RoleName.ADMIN` with `403 ADMIN_REGISTRATION_FORBIDDEN`.
-19. **How is cross-customer data leak prevented?**  
-    *Simple:* Every read/track/AI/offer endpoint checks `caller.getRole()` and `caller.getActorId()` against the resource owner (`OrderService.verifyReadAccess`, `SupportToolsService.loadAuthorizedOrder`, `OfferManagementService.verifyRiderOwnership`).
-20. **How is CORS configured securely in production?**  
-    *Simple:* `SecurityConfig.corsConfigurationSource()` only enables origins explicitly listed in `CORS_ALLOWED_ORIGINS` (filtering out `*`) with `allowCredentials(false)`.
-21. **Why is `DispatcherType.ASYNC` permitted in `SecurityConfig`?**  
-    *Simple:* `SseEmitter` completes asynchronously on a background thread; Spring Security 6 re-dispatches `ASYNC`, which would fail `AccessDenied` without permitting `DispatcherType.ASYNC`.
+1. **Why Redis GEO?** It keeps current rider coordinates in a fast geospatial index.
+2. **Why Redis Streams?** They provide a durable-ish message log with consumer groups and acknowledgements.
+3. **What is `XADD`?** A Redis command that appends a record to a stream.
+4. **What is `XREADGROUP`?** A command for consumer-group workers to read stream entries.
+5. **What is `XACK`?** It records that a consumer has finished processing a stream message.
+6. **What is `XCLAIM`?** It lets a worker take over an idle pending message under the configured recovery policy.
+7. **Why keep a database outbox too?** It provides a durable retry record if stream publication or processing is interrupted.
+8. **Can Redis alone guarantee one rider assignment?** No; relational locks and unique constraints enforce that invariant.
+9. **What is at-least-once delivery?** A message can be retried, so handlers must tolerate duplicates.
+10. **How does the project tolerate duplicate dispatch messages?** It checks order/offer state and uses a unique pending-offer constraint.
+11. **What is cache invalidation?** Keeping cached data consistent with the system of record when values change or expire.
+12. **What happens to GEO data if Redis restarts?** The latest points may need to be repopulated by rider updates; persistent business assignments stay in PostgreSQL.
+13. **What is a race condition?** A result that depends on the timing of concurrent operations.
+14. **Why is the proposed Render cache a compatibility question?** Render Key Value runs Valkey 8, not the exact local Redis 7.4 image.
+15. **Were real Redis GEO and Streams commands verified in this run?** No; only mocked tests and source inspection were available.
 
-### PostgreSQL, PostGIS & Transactions (Q22–Q29)
-22. **Why use PostgreSQL `ddl-auto: validate` with Flyway?**  
-    *Simple:* Flyway applies versioned SQL migrations (`V1__init_schema.sql`), and Hibernate verifies entities match the exact schema on boot.
-23. **Where is PostGIS used?**  
-    *Simple:* `CREATE EXTENSION IF NOT EXISTS postgis;` with `GIST` geography indexes on `restaurants` and `riders` coordinates.  
-    *Code:* `V1__init_schema.sql`.
-24. **Why is PostgreSQL the final authority instead of Redis?**  
-    *Simple:* Redis can lose volatile keys on restart or failover; PostgreSQL ACID transactions, `FOR UPDATE` locks, and constraints guarantee invariants can never break.
-25. **What does `uq_active_assignment_per_order` enforce?**  
-    *Simple:* A partial unique index `ON rider_assignments (order_id) WHERE active = TRUE` lets an order have historical released rows while allowing **at most one** active rider.
-26. **What does `FOR UPDATE SKIP LOCKED` do in `OfferTimeoutWorker`?**  
-    *Simple:* Multiple workers skip rows already locked by another worker instead of blocking or double-expiring the same offer.  
-    *Code:* `@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2")` in `RiderOfferRepository` and `DispatchJobRepository`.
-27. **Why did `@Modifying(clearAutomatically = true)` cause a bug during `DELIVERED`?**  
-    *Simple:* Clearing the Hibernate `EntityManager` mid-transaction detached `OrderEntity` before `toResponse()` read lazy `items`, throwing `LazyInitializationException`. Changing to `@Modifying(flushAutomatically = true)` fixed it.
-28. **How does HikariCP connection pooling help under 300-order concurrency?**  
-    *Simple:* Reuses up to 30 pre-warmed PostgreSQL TCP connections (`DB_POOL_MAX=30`) instead of opening a new DB connection per request.
-29. **What happens if the database temporarily stalls or rejects a deadlock?**  
-    *Simple:* Spring transaction rolls back cleanly; `DispatchStreamWorker` does not `XACK` the message so PEL recovery or DB outbox retries it safely.
+## E. 15 DevOps and Docker questions
 
-### Idempotency & Order State Machine (Q30–Q34)
-30. **How does `POST /api/orders` handle concurrent duplicate requests with the same `Idempotency-Key`?**  
-    *Simple:* Runs in `PROPAGATION_REQUIRES_NEW`; if two requests race, the loser hits `uq_idempotency_customer_key`, catches `DataIntegrityViolationException`, reads the winner's saved response, and returns it.  
-    *Code:* `OrderService.createOrder`.
-31. **What if the same key is reused with a different cart or total?**  
-    *Simple:* `request_hash` (`SHA-256` of request JSON) mismatches and throws `409 IDEMPOTENCY_CONFLICT`.
-32. **How do you enforce payment before restaurant acceptance?**  
-    *Simple:* `OrderStateMachine.validateTransition` rejects `ACCEPTED` with `409 PAYMENT_REQUIRED` unless `order.getPaymentStatus() == PaymentStatus.PAID`.
-33. **Who can cancel an order and when?**  
-    *Simple:* Customer during `PLACED`/`ACCEPTED`, Restaurant during `PLACED`/`ACCEPTED`/`READY`, Admin anytime before terminal `DELIVERED`/`CANCELLED`, Riders never.
-34. **What cleanup happens when an order is `CANCELLED` or `DELIVERED`?**  
-    *Simple:* Cancels pending dispatch jobs/offers and releases the active `RiderAssignmentEntity` while decrementing `rider.activeOrderCount`.
+1. **Why use Docker?** It packages the app with a known runtime and makes environments more repeatable.
+2. **Why is the Dockerfile multi-stage?** Maven/build tools stay in the builder image; the runtime image contains the JRE and app artifact.
+3. **Which Java version does the Dockerfile use?** Temurin 25 for both the builder and runtime stages.
+4. **Why run as a non-root user?** It reduces container privileges if the process is compromised.
+5. **What does the health check do?** It requests `/actuator/health` and marks the container unhealthy when that request fails.
+6. **What is Docker Compose for?** Defining the local API, PostgreSQL/PostGIS, Redis, dependencies, health checks, and named volumes together.
+7. **Which Compose volumes hold data?** `pgdata` and `redisdata`.
+8. **How do you preserve data while stopping?** Use `docker compose stop`; do not use `down -v` or prune volumes.
+9. **What is CI?** Automated checks such as tests and packaging that run on code changes.
+10. **What is a health check?** A probe that tells an orchestrator whether a service is ready or healthy.
+11. **What does a restart policy do?** It asks the platform to restart a process after failure; it is not an uptime guarantee.
+12. **Why bind the application to `PORT`?** Hosting platforms can assign the port dynamically.
+13. **What is an environment secret manager?** A provider-controlled place to inject credentials without committing them to Git.
+14. **What is the Docker status in this audit?** CLI and Compose are installed, but the Linux engine was unreachable; no image was built.
+15. **What is required to continue local Docker checks?** Start Docker Desktop and, if Windows requires it, start its service from elevated PowerShell.
 
-### Redis, Redis GEO, Streams & Workers (Q35–Q45)
-35. **How does Tomato Live store 5-second rider GPS pings at scale?**  
-    *Simple:* Every ping updates Redis GEO (`GEOADD`) in memory (`O(log N)`) and only writes to PostgreSQL `rider_locations` every 60s or 250m moved (`persistHistorySelectively`).
-36. **How does the 60-second offline rule work?**  
-    *Simple:* Each ping updates `lastSeenAt`; `RiderOfflineSweepJob` marks silent riders offline every 10s and removes them from Redis GEO, and `DispatchEngineService` also checks `lastSeenAt >= now - 60s`.
-37. **How do you reject stale/out-of-order GPS pings?**  
-    *Simple:* `RiderLocationService` compares `pingTimestamp` against `rider.getLastLocationTs()` and returns `409 STALE_LOCATION_UPDATE` if older.
-38. **Why use Redis Streams instead of a simple Redis List (`LPUSH`/`RPOP`)?**  
-    *Simple:* Streams support Consumer Groups (`dispatch-workers`), consumer acknowledgments (`XACK`), and Pending Entries List (`XPENDING`/`XCLAIM`) recovery on crash.
-39. **What caused the initial 300-order dispatch bottleneck (86/300 assigned) and how did you fix it?**  
-    *Simple:* Closest riders got flooded with dozens of `PENDING` offers beyond their capacity while 80 other riders stayed idle. Counting `(activeOrderCount + pendingOffers) < capacity` and adding a pending-offer penalty fanned offers across all 100 riders (`300/300` assigned in `29.69s`).
-40. **How do you handle duplicate Redis Stream messages?**  
-    *Simple:* `DispatchEngineService` checks `order.status == READY`, `assignedRiderId == null`, and `existsByOrderIdAndStatus(PENDING)` under `FOR UPDATE`, plus DB unique index `uq_rider_offers_one_pending_per_order`.
-41. **What happens if Redis goes down temporarily when a restaurant clicks `READY`?**  
-    *Simple:* `DispatchQueuePublisher` logs a warning instead of failing the HTTP request; `dispatch_jobs` stays `QUEUED` in PostgreSQL and `DispatchStreamWorker` dispatches it automatically once Redis recovers (verified in our Redis pause/unpause test).
-42. **What happens if a worker crashes mid-dispatch?**  
-    *Simple:* Unacknowledged stream entries are reclaimed via `XCLAIM` after 15s, and `dispatch_jobs` remains `QUEUED` for retry.
-43. **How do dead-letter jobs work?**  
-    *Simple:* After `maxRetries * 12` exhausted attempts, `DispatchStreamWorker` marks the DB job `DEAD_LETTER` and publishes diagnostic metadata to `tomatolive:dispatch:dlq`.
-44. **What happens if a rider rejects or times out on an offer?**  
-    *Simple:* `findExcludedRiderIdsForOrder` excludes `REJECTED`/`EXPIRED`/`SUPERSEDED` riders so the next nearest eligible rider receives the next offer.
-45. **How do Bonus 1 (Batching) and Bonus 2 (Surge) work without breaking constraints?**  
-    *Simple:* A rider carrying 1 order can only receive a 2nd offer if pickup `<= 2 km` and dropoff `<= 3 km` (`isBatchCompatible`), and surge (`demand/riders >= 1.5`) adjusts scoring weights while strictly preserving capacity and radius limits.
+## F. 15 project architecture questions
 
-### Race Conditions, Webhooks, SSE & AI Support (Q46–Q62)
-46. **How do you prevent two riders from accepting the same order simultaneously?**  
-    *Simple:* Only one `PENDING` offer exists per order, `acceptOffer` locks `orders` (`FOR UPDATE`), and `uq_active_assignment_per_order` enforces uniqueness in PostgreSQL.
-47. **How do you handle the race between `OfferTimeoutWorker` and a rider's last-millisecond `accept`?**  
-    *Simple:* Both lock the exact same `rider_offers` row (`FOR UPDATE`). Whoever gets the lock first wins; the other sees `EXPIRED` or `ACCEPTED` and exits cleanly (`409`).
-48. **Why use `noRollbackFor = OfferExpiredException.class` on `acceptOffer`?**  
-    *Simple:* If a rider clicks accept on an already-past-TTL `PENDING` offer, we throw `409 OFFER_EXPIRED` AND still commit the `EXPIRED` status + re-queue the order in PostgreSQL.
-49. **Why verify payment webhooks on the raw `byte[]` body?**  
-    *Simple:* JSON re-serialization can alter key order or whitespace, breaking the HMAC-SHA256 signature computed by the payment provider.
-50. **Why use `MessageDigest.isEqual` for signature comparison?**  
-    *Simple:* Constant-time comparison prevents timing side-channel attacks that guess hex bytes by response latency.
-51. **How does replay protection work on `POST /api/payments/webhook`?**  
-    *Simple:* Rejects timestamps older than `300s`, stores unique `event_id` + SHA-256 `payload_hash` in `payment_webhook_events`, returns `200 ALREADY_PROCESSED` for exact retries and `409` for tampered replays.
-52. **How does SSE (`GET /api/orders/{id}/track`) deliver real-time updates?**  
-    *Simple:* `LiveTrackingService` registers an `SseEmitter` per `orderId`, sends initial status/location/ETA, listens to `@TransactionalEventListener(AFTER_COMMIT)` events on location/status changes, and broadcasts to subscribed emitters.
-53. **How do you prevent cross-customer SSE leaks?**  
-    *Simple:* `subscribe()` validates `order.getCustomerId().equals(caller.getActorId())` and indexes emitters strictly by `orderId`.
-54. **How is ETA calculated when no external Maps API is integrated?**  
-    *Simple:* `EtaCalculationService` computes Haversine distance (`rider -> restaurant -> customer` before pickup, `rider -> customer` after), divides by `TRACKING_AVG_SPEED_KMH` (`25 km/h`), adds remaining kitchen prep time, and applies a `1.15x` surge multiplier if busy.
-55. **How is AI support grounded, and what are the limits of LLM mode?**<br>
-    *Simple:* `AiSupportService` runs 6 authorized backend lookups before composing a response. The structured status and ETA fields come from backend state, but optional LLM-generated text is not guaranteed to be factually correct; a deterministic fallback is used when LLM mode is unavailable.
-56. **How can a client tell whether the AI answer came from an LLM or the deterministic fallback?**  
-    *Simple:* `SupportAskResponse` returns `source` (`llm_tool_grounded` vs `deterministic_grounded`), `llm_used` (`true`/`false`), and `model_used`.
-57. **How does `DelayClassificationService` classify delays?**  
-    *Simple:* Evaluates deterministic timestamp rules across `orders`, `dispatch_jobs`, and `rider_offers` into `PAYMENT_DELAY`, `RESTAURANT_PREPARATION_DELAY`, `NO_RIDER_AVAILABLE`, `RIDER_ASSIGNMENT_DELAY`, `RIDER_TRAVEL_DELAY`, or `UNKNOWN` with structured JSON evidence.
-58. **Why should `EVAL_ACTORS_ENABLED` usually be false outside the evaluator?**<br>
-    *Simple:* When enabled, the public `/api/eval/actors` endpoint is unauthenticated and is not covered by the application rate limiter; one request can create up to 1,200 actors and return their JWTs. Enable it only when the evaluator requires it, and disable or restrict it for general public use.
+1. **Why call it a modular monolith?** It is one deployable application with distinct packages and responsibilities.
+2. **What is the source of truth?** PostgreSQL for durable orders, payments, and assignments.
+3. **What data belongs in Redis?** Fast-changing rider positions and dispatch stream messages.
+4. **What are the main modules?** Auth, actors, orders, payments, riders, dispatch, tracking, support, and operations.
+5. **How does an order become dispatchable?** Restaurant marks it ready; a committed database job is published for a worker.
+6. **How does dispatch select a rider?** It queries nearby GEO candidates and filters by online state, capacity, and current order/offer state.
+7. **What does the offer expiry provide?** A retry path when a rider does not accept in time.
+8. **How is capacity released?** Delivery or cancellation paths update assignments and rider capacity records.
+9. **How does the support feature protect privacy?** Tool calls load data only after checking the caller's role and order ownership.
+10. **What does the admin role do?** It has privileged access to approved operational and order functions.
+11. **How does a client discover the API?** Swagger UI is at `/docs`; OpenAPI JSON is at `/v3/api-docs`.
+12. **How would you split the monolith later?** Extract a module only after defining ownership, contracts, data boundaries, and measured need.
+13. **What is a cloud deployment requirement?** Java 25 container support, persistent PostgreSQL/PostGIS, Redis-compatible GEO/Streams, secrets, and HTTPS.
+14. **What is the proposed cloud caveat?** Render's managed Redis-compatible Key Value is Valkey 8, so it is not an exact Redis 7.4 match.
+15. **Is there a live backend URL?** No verified public URL exists yet.
 
-### HR, DevOps & Limitations Questions (Q59–Q62)
-59. **Walk through your CI/CD pipeline.**  
-    *Simple:* `.github/workflows/ci.yml` runs `mvn -B test`, `mvn -B -DskipTests package`, and `docker build` on JDK 25 for every push/PR to `main`.
-60. **What is the biggest performance limitation of the current design?**  
-    *Simple:* `LiveTrackingService` stores `SseEmitter` instances in single-JVM memory, so scaling to multiple API instances would require Redis Pub/Sub fan-out for SSE events; also ETA uses straight-line Haversine rather than live road routing.
-61. **Have you proven 50,000 orders/day in production?**  
-    *Simple (Honest):* No. The testing report contains historical Docker-backed load figures, but this Java 25 audit did not rerun them; the current automated tests use H2 and mocked Redis. A production throughput claim needs a repeatable load test against real PostgreSQL/PostGIS and Redis, followed by cloud soak testing.
-62. **What was the toughest bug you fixed while building Tomato Live?**  
-    *Simple:* Two real bugs caught by testing: (1) `@Modifying(clearAutomatically = true)` detaching `OrderEntity` before lazy `items` serialized, and (2) nearest-rider offer flooding during the 300-order test that left 80 riders idle until we added pending-offer fan-out counting.
+## G. 10 challenging failure and trade-off questions
+
+1. **Redis becomes unavailable after order commit. What now?** The outbox job remains in PostgreSQL for recovery, but recovery must be verified against a real deployment.
+2. **The worker processes a message twice. What prevents duplicates?** State checks, locking, unique constraints, and idempotent retry handling.
+3. **Two riders accept simultaneously. What is the final authority?** PostgreSQL row locks and the unique active-assignment constraint.
+4. **The rider is online in the database but stale in Redis. What is the risk?** Candidate filtering can be inconsistent; freshness checks and cleanup reduce the risk, but integration tests are needed.
+5. **The service restarts during a request. What happens?** The transaction either commits or rolls back; a client retry should use the same idempotency key.
+6. **The platform closes an idle SSE connection. What is missing?** Periodic heartbeats and a public proxy reconnect test; both need attention.
+7. **The LLM invents an ETA. What should the client trust?** Structured backend ETA/status fields, not free-text model prose.
+8. **The evaluation endpoint is abused. What is the current protection?** It requires a separate secret, has a bounded IP-based rate limiter, and stays disabled in production unless intentionally configured.
+9. **The container passes tests but fails against PostGIS. Why?** H2 compatibility tests do not reproduce all PostgreSQL/PostGIS SQL and locking behavior.
+10. **How would you discuss older stress figures?** Say they are not independently reproduced in this audit and make no current performance claim.
