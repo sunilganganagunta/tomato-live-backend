@@ -1,6 +1,8 @@
 package com.tomatolive.config;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.env.EnvironmentPostProcessor;
+import org.springframework.core.io.support.SpringFactoriesLoader;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,5 +55,13 @@ class CloudServiceUrlsTest {
     void rejectsDatabaseUrlMissingDatabaseName() {
         assertThrows(IllegalArgumentException.class,
                 () -> CloudServiceUrls.toJdbc("postgresql://user:secret@localhost:5432"));
+    }
+
+    @Test
+    void registersEnvironmentPostProcessorInSpringFactories() {
+        var names = SpringFactoriesLoader.loadFactoryNames(
+                EnvironmentPostProcessor.class,
+                CloudServiceUrlsTest.class.getClassLoader());
+        assertTrue(names.contains(CloudServiceUrlEnvironmentPostProcessor.class.getName()));
     }
 }

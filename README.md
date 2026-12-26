@@ -2,7 +2,7 @@
 
 An AI-assisted food delivery dispatch and live tracking backend built as a **modular monolith** with **Java 25**, **Spring Boot 3.5**, **PostgreSQL + PostGIS**, **Redis GEO + Redis Streams**, **Server-Sent Events (SSE)**, and tool-grounded customer support.
 
-> **Verification status:** No public deployment URL has been verified. In the latest local validation, the Java 25 Maven tests and package build passed. Docker Compose configuration parses, but the Docker Linux engine was unavailable, so containers, real PostgreSQL/PostGIS, Redis, and public APIs were not verified in that run. See [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md).
+> **Verification & deployment status (26 December 2026):** Local verification is complete on the latest codebase (`38/38` Surefire tests, `4/4` Testcontainers PostGIS/Redis ITs, `5/5` frontend Vitest tests + Vite production build, production-profile Docker contract/security & probe checks, and **`200/200` assigned / `0` pending / `0` duplicates** on isolated `2.0 vCPU` `G1GC` & `SerialGC` benchmarks). **Public backend deployment is still pending** (target: **Render Free Demo** `$0/month` `singapore` Blueprint in [render.yaml](render.yaml) — single Docker Web Service + Free PostgreSQL 16/PostGIS + Free Key Value Valkey 8); the React SPA is deployed at `https://tomato-live-black.vercel.app` awaiting `VITE_API_BASE_URL` after backend deployment approval. See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
 
 ---
 
@@ -42,9 +42,9 @@ flowchart LR
 - **Database & Spatial**: PostgreSQL 16 + PostGIS 3.4, Flyway migrations (`V1__init_schema.sql`), HikariCP connection pooling
 - **Caching, GEO & Queueing**: Redis 7.4 (Redis GEO for live rider coordinates, Redis Streams with Consumer Groups & DLQ for async dispatch)
 - **Security**: Stateless JWT (`jjwt`), BCrypt password hashing, raw-byte HMAC-SHA256 webhook verification, constant-time evaluation secret, bounded token-bucket rate limiting, trusted-proxy-aware client IP resolution
-- **Realtime**: Server-Sent Events (`SseEmitter`) with virtual-thread initial state delivery
-- **AI support**: Optional OpenAI-compatible tool-grounded provider with deterministic database-backed fallback. The external LLM path has not been verified with a configured provider.
-- **Testing & Docs**: JUnit 5, Spring Boot Test, H2 PostgreSQL-mode test suite, OpenAPI 3 / Swagger UI (`/docs`)
+- **Realtime**: Server-Sent Events (`SseEmitter`) with 30-minute stream timeouts, `fetch` Bearer cross-origin streaming (`frontend/src/lib/sse.ts`), and HttpOnly cookie fallback
+- **AI support**: Optional OpenAI-compatible tool-grounded provider with deterministic database-backed fallback (`source`, `llm_used`). Exact-location queries stay on the local deterministic path.
+- **Testing & Docs**: JUnit 5, Mockito, Spring Boot Test (`38` Surefire tests including `CloudServiceUrlsTest`, `DispatchEngineServicePruningTest`, and `RiderOfflineSweepJobTest`), Testcontainers (`4` PostgreSQL/PostGIS & Redis ITs), OpenAPI 3 / Swagger UI (`/docs`)
 
 ---
 
@@ -110,9 +110,9 @@ erDiagram
 
 ## 7. Location Storage Strategy
 
-- Every 5-second ping updates **Redis GEO** (`GEOADD tomatolive:riders:geo lng lat riderId`) in O(log N) and refreshes a 90s TTL seen key.
-- `rider_locations` history rows are written **selectively** (only when >= 60 seconds elapsed or >= 250 meters moved), avoiding millions of redundant append-only rows per day.
-- `RiderOfflineSweepJob` marks silent riders (`> 60s`) offline and removes them from Redis GEO.
+- Every 5-second ping updates **Redis GEO** (`GEOADD tomatolive:riders:geo lng lat riderId`) and refreshes a 90s TTL seen key via pipelined execution in O(log N), while publishing live SSE location/ETA events outside database transactions.
+- To avoid excessive PostgreSQL WAL `fsync()` contention under high-frequency polling, `riders` table syncs run via targeted JPQL updates on a 3-second / 100-meter cadence (always syncing explicit-timestamp pings immediately), and `rider_locations` history rows persist selectively (>= 60 seconds or >= 250 meters moved).
+- `RiderOfflineSweepJob` marks silent riders (`> 60s`) offline in PostgreSQL, removes them from Redis GEO, and evicts their in-memory sync state.
 
 ---
 
@@ -224,7 +224,10 @@ java scripts/LoadSimulator.java --base-url http://localhost:8080 --orders 200 --
 java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress --eval-secret "$EVAL_ACTORS_SECRET"
 ```
 
-> **Verified Docker Compose validation (24 December 2026):** `32/32` Surefire tests, `3/3` Testcontainers ITs, `2/2` frontend Vitest + `vite build`, 30s timeout / 60s offline / AI delay verification, and isolated live Docker Compose runs (`200/200` assigned in `38.45s` and `300/300` assigned in `129.67s`, avg `481.4 ms`, `0` pending, `0` duplicate assignments, `0` rider capacity violations, and `0` Redis Stream lag/pending entries) all passed. See [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md) for exact metrics and scope limits.
+> **Verified Container & Cloud-Target Benchmark Validation (25–26 December 2026):** On the latest code, `38/38` Maven Surefire tests, `4/4` Testcontainers PostGIS `16.4` + Redis `7.4` integration tests, `5/5` frontend Vitest tests + `vite build`, production-profile Docker contract/security checks (authoritative pricing, idempotency, HMAC forgery/replay rejection, 4s smoke offer timeout/reassignment, 13-event SSE stream, grounded AI fallback, offline sweep), and isolated `200`-order / `100`-rider production-profile container runs all passed:
+> - **Primary (`2.0 vCPU / 1 GiB`, `DB_POOL_MAX=15`, `-Xms256m -Xmx640m -XX:+UseG1GC`):** **`200/200` created & `DELIVERED`**, **`200/200` assigned**, `0` pending, `0` failed, `0` conflicts, **`0` duplicate assignments**, **`0` capacity violations**, `0` Hikari timeouts, `0` errors, Redis `lag=0`/`pending=0`; Avg **`27.99 s`**, P95 **`36.55 s`**, Max `39.60 s`, Elapsed `89.56 s`, RSS `521–575.6 MiB`.
+> - **SerialGC comparison (`2.0 vCPU / 1 GiB`, `DB_POOL_MAX=12`, `-Xms256m -Xmx640m -XX:+UseSerialGC`):** **`200/200` assigned**, `0` pending, `0` duplicates/violations, `0` Hikari timeouts, `0` errors, Redis `lag=0`/`pending=0`; Avg `29.33 s`, P95 `37.23 s`, Elapsed `109.95 s`, lower RSS `447.4–479.4 MiB`.
+> - Note: Under `0.5–1.0 vCPU` container quotas, unthrottled 100-thread `0.4s` simulator loops saturate CPU (`99%–100%`), triggering Linux CFS throttling while holding Hikari slots (`57–139` assigned before the 35s drain cutoff, `0` duplicates/violations). Allocate `2.0 vCPU / 1 GiB` for synthetic high-concurrency evaluation bursts.
 
 ### Documentation & Screenshots Index
 
@@ -240,9 +243,14 @@ java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress --eval
 
 ### Public Deployment
 
-Tomato Live has **no verified public URL yet**. A paid Render architecture is prepared in [render.yaml](render.yaml), but it has not been applied and no cloud resources have been created. The proposed plan, exact estimated costs, persistence details, and approval gate are in [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md). Do not apply the blueprint or enable billing without explicit approval.
+The React SPA frontend is deployed on Vercel at `https://tomato-live-black.vercel.app` (`VITE_API_BASE_URL` unset until the backend URL is verified). **No public backend URL is live yet (`public backend deployment is pending`).**
 
-The blueprint keeps `EVAL_ACTORS_ENABLED=false` and generates unique JWT and webhook secrets. Actor provisioning requires a separate evaluation secret and has a bounded per-instance IP rate limit. Keep it disabled publicly unless the evaluator workflow explicitly requires it, and never use a test webhook key for real payment processing.
+Target cloud architecture ([render.yaml](render.yaml) Free Demo `$0/month`, awaiting explicit account-owner approval):
+- **Unified Backend API & Worker (`tomato-live-api`)**: Render Docker Web Service (`plan: free`, `singapore`, 512 MB RAM, fractional CPU, binds `0.0.0.0:$PORT`, `/actuator/health`, `EVAL_ACTORS_ENABLED=false`, `DISPATCH_WORKER_ENABLED=true`, `CORS_ALLOWED_ORIGINS=https://tomato-live-black.vercel.app`) running HTTP/SSE alongside `DispatchStreamWorker`, `OfferTimeoutWorker`, and `RiderOfflineSweepJob` in one JVM
+- **PostgreSQL + PostGIS (`tomato-live-postgres`)**: Render Managed PostgreSQL 16 (`plan: free`, `singapore`, 256 MB RAM, 1 GB fixed SSD, 100 conns, private `ipAllowList: []`, **expires 30 days after creation**)
+- **Redis GEO + Streams (`tomato-live-redis`)**: Render Key Value — Valkey 8 (`plan: free`, `singapore`, 25 MB RAM, 50 conns, `noeviction`, `persistenceMode: off`, private `ipAllowList: []`)
+
+See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for verified Free-tier behavior (15-minute idle spin-down pausing background workers and live tracking until woken, 30-day Postgres expiration, volatile in-memory Key Value with Postgres outbox/fallback recovery), optional Always-On Paid Topologies (`~$23.30–$61.30/mo`), and security controls. **Production deployments must keep `EVAL_ACTORS_ENABLED=false` and store CSPRNG-generated `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET` values in Render environment secrets**; `EVAL_ACTORS_ENABLED=true` and local test webhook keys are strictly for isolated local/Docker evaluation runs only.
 
 ---
 
@@ -289,5 +297,5 @@ See [.env.example](.env.example) for the variable names (`DATABASE_URL`, `REDIS_
 - **Traffic API**: ETA uses deterministic Haversine distance + surge multiplier rather than a paid external routing API (e.g., Google Maps/OSRM), which can be plugged into `EtaCalculationService`.
 - **Future**: Multi-worker horizontal scaling with Redis Cluster and dedicated read replicas for analytics.
 - **Rate limiting**: Anonymous client IPs use `X-Forwarded-For` only when the immediate peer is in `TRUSTED_PROXY_CIDRS`; configure the proxy to append/sanitize this chain. In-memory limits and their 10,000-key bound are per application instance, not a distributed quota.
-- **Evaluation endpoint**: Requires `EVAL_ACTORS_ENABLED=true` and a private `X-Eval-Secret`; it also has an IP-based rate limit. Leave it disabled in production unless the evaluator workflow needs it.
+- **Evaluation endpoint**: Requires `EVAL_ACTORS_ENABLED=true` and a private `X-Eval-Secret` (`>= 32` characters); it also has an IP-based rate limit. Keep `EVAL_ACTORS_ENABLED=false` in production and reserve evaluation fixtures strictly for isolated local or disposable test runs.
 - **AI privacy**: Optional LLM requests include only status/payment state, ETA method/minutes, and delay category. Exact-location questions use the local deterministic answer. Credentials and common personal data in question text are redacted; the external-provider path remains unverified.

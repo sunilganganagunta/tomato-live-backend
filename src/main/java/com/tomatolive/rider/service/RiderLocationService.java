@@ -14,34 +14,44 @@ import com.tomatolive.rider.repository.RiderRepository;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class RiderLocationService {
 
     private static final Duration HISTORY_PERSIST_INTERVAL = Duration.ofSeconds(60);
     private static final double HISTORY_MIN_MOVE_KM = 0.25;
+    private static final Duration DB_SYNC_INTERVAL = Duration.ofSeconds(3);
+    private static final double DB_SYNC_MIN_MOVE_KM = 0.1;
+    private static final int MAX_HISTORY_CACHE_ENTRIES = 10_000;
 
     private final RiderRepository riderRepository;
     private final RiderLocationRepository riderLocationRepository;
     private final RiderGeoService riderGeoService;
     private final ApplicationEventPublisher eventPublisher;
+    private final TransactionTemplate txTemplate;
+    private final Map<UUID, HistorySnapshot> lastHistoryByRider = new ConcurrentHashMap<>();
+    private final Map<UUID, DbSyncSnapshot> lastDbSyncByRider = new ConcurrentHashMap<>();
 
     public RiderLocationService(RiderRepository riderRepository,
                                 RiderLocationRepository riderLocationRepository,
                                 RiderGeoService riderGeoService,
-                                ApplicationEventPublisher eventPublisher) {
+                                ApplicationEventPublisher eventPublisher,
+                                PlatformTransactionManager transactionManager) {
         this.riderRepository = riderRepository;
         this.riderLocationRepository = riderLocationRepository;
         this.riderGeoService = riderGeoService;
         this.eventPublisher = eventPublisher;
+        this.txTemplate = new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
     public LocationUpdateResponse updateLocation(UUID riderId,
                                                  LocationUpdateRequest request,
                                                  AuthenticatedUser caller) {
@@ -53,52 +63,69 @@ public class RiderLocationService {
 
         GeoUtils.validateCoordinates(request.lat(), request.lng());
 
-        RiderEntity rider = riderRepository.findById(riderId)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "RIDER_NOT_FOUND",
-                        "Rider not found: " + riderId));
-
         Instant now = Instant.now();
         Instant pingTimestamp = request.timestamp() != null ? request.timestamp() : now;
 
-        // Reject out-of-order / stale location updates
+        // Reject out-of-order / future location updates before opening a DB connection
         if (pingTimestamp.isAfter(now.plusSeconds(30))) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_LOCATION_TIMESTAMP",
                     "Location timestamp cannot be significantly in the future.");
         }
-        if (rider.getLastLocationTs() != null && pingTimestamp.isBefore(rider.getLastLocationTs())) {
-            throw new ApiException(HttpStatus.CONFLICT, "STALE_LOCATION_UPDATE",
-                    "Out-of-order location ping ignored because a newer timestamp has already been recorded.");
+
+        DbSyncSnapshot lastSync = lastDbSyncByRider.get(riderId);
+        boolean needsDbSync = request.timestamp() != null
+                || lastSync == null
+                || Duration.between(lastSync.syncedAt(), now).compareTo(DB_SYNC_INTERVAL) >= 0
+                || GeoUtils.haversineKm(lastSync.lat(), lastSync.lng(), request.lat(), request.lng()) >= DB_SYNC_MIN_MOVE_KM;
+
+        if (!needsDbSync) {
+            if (pingTimestamp.isBefore(lastSync.lastLocationTs())) {
+                throw new ApiException(HttpStatus.CONFLICT, "STALE_LOCATION_UPDATE",
+                        "Out-of-order location ping ignored because a newer timestamp has already been recorded.");
+            }
+        } else {
+            txTemplate.execute(status -> {
+                int updated = riderRepository.updateRiderLocationIfFresh(
+                        riderId, request.lat(), request.lng(), now, pingTimestamp);
+                if (updated == 0) {
+                    RiderEntity rider = riderRepository.findById(riderId)
+                            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "RIDER_NOT_FOUND",
+                                    "Rider not found: " + riderId));
+                    if (rider.getLastLocationTs() != null && pingTimestamp.isBefore(rider.getLastLocationTs())) {
+                        throw new ApiException(HttpStatus.CONFLICT, "STALE_LOCATION_UPDATE",
+                                "Out-of-order location ping ignored because a newer timestamp has already been recorded.");
+                    }
+                    throw new ApiException(HttpStatus.NOT_FOUND, "RIDER_NOT_FOUND",
+                            "Rider not found: " + riderId);
+                }
+
+                persistHistorySelectively(riderId, request.lat(), request.lng(), now);
+                return Boolean.TRUE;
+            });
+            cacheDbSyncSnapshot(riderId, new DbSyncSnapshot(request.lat(), request.lng(), now, pingTimestamp));
         }
 
-        // 1. Update Redis GEO immediately for O(log N) lookup and 5-second ping throughput
+        // Always update Redis GEO, online TTL, and SSE subscribers outside Postgres transactions
         riderGeoService.updateRiderGeo(riderId, request.lat(), request.lng(), now);
-
-        // 2. Update current state on rider row
-        rider.setOnline(true);
-        rider.setLastSeenAt(now);
-        rider.setLastLocationTs(pingTimestamp);
-        rider.setCurrentLat(request.lat());
-        rider.setCurrentLng(request.lng());
-        riderRepository.save(rider);
-
-        // 3. Selectively persist historical breadcrumbs (avoid writing every 5s ping row)
-        persistHistorySelectively(riderId, request.lat(), request.lng(), now);
-
-        // 4. Notify live tracking SSE subscribers & recalculate ETA
         eventPublisher.publishEvent(new RiderLocationUpdatedEvent(riderId, request.lat(), request.lng(), now));
 
         return new LocationUpdateResponse(riderId, request.lat(), request.lng(), true, now);
     }
 
     private void persistHistorySelectively(UUID riderId, double lat, double lng, Instant now) {
-        var lastOpt = riderLocationRepository.findTopByRiderIdOrderByRecordedAtDesc(riderId);
-        if (lastOpt.isEmpty()) {
-            saveHistory(riderId, lat, lng, now);
-            return;
+        HistorySnapshot last = lastHistoryByRider.get(riderId);
+        if (last == null) {
+            var lastOpt = riderLocationRepository.findTopByRiderIdOrderByRecordedAtDesc(riderId);
+            if (lastOpt.isEmpty()) {
+                saveHistory(riderId, lat, lng, now);
+                return;
+            }
+            RiderLocationEntity entity = lastOpt.get();
+            last = new HistorySnapshot(entity.getLat(), entity.getLng(), entity.getRecordedAt());
+            cacheHistorySnapshot(riderId, last);
         }
-        RiderLocationEntity last = lastOpt.get();
-        Duration elapsed = Duration.between(last.getRecordedAt(), now);
-        double movedKm = GeoUtils.haversineKm(last.getLat(), last.getLng(), lat, lng);
+        Duration elapsed = Duration.between(last.recordedAt(), now);
+        double movedKm = GeoUtils.haversineKm(last.lat(), last.lng(), lat, lng);
         if (elapsed.compareTo(HISTORY_PERSIST_INTERVAL) >= 0 || movedKm >= HISTORY_MIN_MOVE_KM) {
             saveHistory(riderId, lat, lng, now);
         }
@@ -111,5 +138,28 @@ public class RiderLocationService {
         loc.setLng(lng);
         loc.setRecordedAt(now);
         riderLocationRepository.save(loc);
+        cacheHistorySnapshot(riderId, new HistorySnapshot(lat, lng, now));
     }
+
+    public void evictRiderSyncState(UUID riderId) {
+        lastDbSyncByRider.remove(riderId);
+        lastHistoryByRider.remove(riderId);
+    }
+
+    private void cacheDbSyncSnapshot(UUID riderId, DbSyncSnapshot snapshot) {
+        if (lastDbSyncByRider.size() >= MAX_HISTORY_CACHE_ENTRIES) {
+            lastDbSyncByRider.clear();
+        }
+        lastDbSyncByRider.put(riderId, snapshot);
+    }
+
+    private void cacheHistorySnapshot(UUID riderId, HistorySnapshot snapshot) {
+        if (lastHistoryByRider.size() >= MAX_HISTORY_CACHE_ENTRIES) {
+            lastHistoryByRider.clear();
+        }
+        lastHistoryByRider.put(riderId, snapshot);
+    }
+
+    private record HistorySnapshot(double lat, double lng, Instant recordedAt) {}
+    private record DbSyncSnapshot(double lat, double lng, Instant syncedAt, Instant lastLocationTs) {}
 }

@@ -1,35 +1,25 @@
 # Tomato Live - Known Limitations
 
-This list distinguishes source-level behavior from infrastructure and deployment evidence. Last updated 22 December 2026.
+This list distinguishes verified runtime evidence from pending cloud deployment and operational scope. Last updated 26 December 2026.
 
-## Runtime and infrastructure
+## Runtime, CPU sizing, and infrastructure
 
-- Java 25 clean tests and Maven packaging pass, but the tests use H2 in PostgreSQL compatibility mode and mocked Redis.
-- Docker Desktop is not running and the Docker Linux engine is unavailable. The image has not been built; Compose services have not been started.
-- PostgreSQL/PostGIS, Flyway against a real database, Redis GEO/Streams, and persistence across restarts are not verified at runtime.
-- No public HTTPS backend URL exists. Public health, API, Swagger, authentication, and SSE requests have not been performed.
-- No load test was run for the current source. Historical load figures are not current validation evidence.
+- **Local vs. Cloud verification:** All `38/38` unit/MVC tests, `4/4` Testcontainers integration tests (real PostGIS `16.4` + Redis `7.4`), `5/5` frontend Vitest tests + Vite production build, production-profile Docker contract checks, and isolated `200`-order/`100`-rider benchmarks passed locally on WSL2 Docker.
+- **CPU headroom under synthetic burst load:** On `2.0 vCPU / 1 GiB` (`G1GC`, `DB_POOL_MAX=15`, and `SerialGC`, `DB_POOL_MAX=12`), all `200/200` orders assigned and delivered with `0` pending, `0` Hikari timeouts, `0` duplicates, and `0` capacity violations. On `0.5 vCPU` and `1.0 vCPU` containers, the unthrottled 100-thread `0.4 s` simulator polling loop (~`500` req/s target) saturates single-core CPU (`99%–100%`), triggering Linux CFS scheduling delays inside Hikari transactions (`57–139` assigned before the 35s simulator drain cutoff, though zero safety invariant violations occurred).
+- **Pending public backend verification:** **No public HTTPS backend URL exists yet.** Render Free Demo provisioning via [render.yaml](../render.yaml) (`singapore`: unified `tomato-live-api` Free Web Service with `DISPATCH_WORKER_ENABLED=true`, Free `tomato-live-postgres` PostgreSQL 16 + PostGIS, and Free `tomato-live-redis` Key Value / Valkey 8) and end-to-end Vercel-to-Render SSE over public TLS remain unverified until Git push and Blueprint deployment are approved.
+- **Location DB sync cadence:** High-frequency `POST /api/riders/{id}/location` updates write synchronously to Redis GEO/TTL and SSE on every ping, while throttling redundant PostgreSQL `riders` updates (when no explicit timestamp is sent) to 3 seconds / 100 meters and `rider_locations` history inserts to 60 seconds / 250 meters. Explicit-timestamp pings always update PostgreSQL synchronously.
 
 ## Security and external integrations
 
-- Rate-limit buckets are bounded and expire, but they are in-memory and per application instance. Multiple instances do not share one quota.
-- `X-Forwarded-For` is used only when the immediate network peer is in explicitly configured `TRUSTED_PROXY_CIDRS`. The hosting proxy CIDRs and header behavior must be confirmed before production configuration.
-- Evaluator actor provisioning requires `X-Eval-Secret`, is disabled by default in production, and has an IP-based rate limit. Compatibility with an external evaluator has not been tested.
-- Browser SSE relies on a short-lived HttpOnly cookie scoped to one order. The current cookie is `SameSite=Strict`, and production enables `Secure`; use a same-origin frontend/API arrangement and verify proxy behavior.
-- SSE subscribers are held in one JVM and there is no periodic heartbeat. Multi-instance event fan-out and public proxy idle/reconnect behavior are not verified.
-- Payment webhook validation uses raw-body HMAC and event idempotency in tests. No real payment provider is integrated; the test webhook key must never be used for real payment traffic.
-- AI provider calls are optional and have not been tested with a real provider. The outbound context is minimized, and exact-location questions use the local deterministic path.
+- **Single-instance & Free-tier state (`render.yaml`):** Token-bucket rate limits (`10,000` bounded idle-expiring buckets), SSE `SseEmitter` registries, `DispatchEngineService` 250 ms macro surge snapshot / in-flight slot tracker, and `RiderLocationService` sync snapshots are process-local inside the single Free Web Service (`tomato-live-api`, `512 MB` RAM, fractional CPU, `DISPATCH_WORKER_ENABLED=true`, `JAVA_OPTS="-Xms128m -Xmx240m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC"`). **Free-tier limits:** (1) after **15 minutes** without inbound traffic, the Free Web Service spins down (~30–60 s cold start), pausing `DispatchStreamWorker`, `OfferTimeoutWorker`, and `RiderOfflineSweepJob` and closing open SSE connections until the next request arrives; (2) **Free Render Postgres expires 30 days after creation** (+14-day grace before deletion, 1 GB fixed SSD, 256 MB RAM, 100 connections, no auto backups); and (3) **Free Key Value (`25 MB` RAM, `50` connections) uses `persistenceMode: off`**, clearing Redis memory on restarts/upgrades (recovered automatically via PostgreSQL `dispatch_jobs` outbox retries and `RiderGeoService` DB fallback). Multi-instance horizontal scaling would require Redis Pub/Sub SSE fan-out, distributed rate limits, and paid always-on instances.
+- **Proxy headers:** `X-Forwarded-For` is trusted only when the immediate peer matches `TRUSTED_PROXY_CIDRS`; verify exact proxy behavior behind Render's TLS reverse proxy if client-IP rate limiting matters.
+- **Evaluator hook (`EVAL_ACTORS_ENABLED`):** Disabled by default in production (`ProductionSecurityValidator` rejects startup if enabled without an `EVAL_ACTORS_SECRET >= 32` chars). When enabled for hackathon evaluation, keep the secret out of frontend code and Git.
+- **Cross-origin SSE & cookies:** `frontend/src/lib/sse.ts` streams SSE via `fetch` `ReadableStream` with `Authorization: Bearer` headers so cross-origin `https://tomato-live-black.vercel.app` -> Render SSE works without URL JWTs. Native `EventSource` relies on `POST /api/orders/{id}/track-session` setting a `SameSite=Strict` HttpOnly cookie, which requires same-origin deployment/proxying.
+- **Payment webhook:** Verified with raw-byte HMAC-SHA256, 300s timestamp window, and event ID deduplication; `whsec_aiopen_r2_test` is for hackathon evaluation only, not real payment gateways.
+- **AI support:** Grounded answers from 6 database/Redis tools and `DelayClassificationService` are verified (`llm_used: false`). External `AI_API_KEY` LLM formatting remains untested against a live external provider.
 
-## Deployment and operations
+## Deployment and Git submission status
 
-- The prepared Render configuration is only a proposal; no paid resources, database, cache, domain, or deployment were created.
-- Render Key Value currently runs Valkey 8 on new instances. It is Redis-compatible, but this project's GEO and Streams paths have not been smoke-tested against that service.
-- The proposed starting deployment is a single API/worker instance. It has no provider SLA on the Hobby workspace tier; continued availability depends on paid resources remaining active and healthy.
-- Backups, restoration, secret rotation, billing alerts, and the service's availability through 31 January 2027 remain operational tasks after approval.
-- The external AI provider and real payment integration remain unavailable until separately configured and verified.
-
-## Submission status
-
-- The existing GitHub repository is public and was created after the required cutoff; see [HACKATHON_SUBMISSION.md](../HACKATHON_SUBMISSION.md).
-- Current local changes are uncommitted and have not been pushed.
-- There is no verified public live application link, so the complete hackathon submission is not yet ready.
+- **Vercel frontend:** Live at `https://tomato-live-black.vercel.app`, currently with `VITE_API_BASE_URL` unset until the Render backend is deployed.
+- **Cloud resources:** Zero Render, Supabase, Aiven, or chargeable GCP resources have been created; GCP billing on `project-ad042837-cb74-49fb-9da` remains disabled and is no longer targeted following the switch to Render.
+- **Local Git state:** Performance and Render-readiness changes (`application.yml`, `RiderOfflineSweepJob`, `RiderOfflineSweepJobTest`, `DispatchEngineServicePruningTest`, `CloudServiceUrlsTest`, `META-INF/spring.factories`, `render.yaml`, `.dockerignore`, `.gitignore`, and documentation updates) are uncommitted in the local workspace awaiting final review and commit/push approval (`https://github.com/sunilganganagunta/tomato-live-backend`).

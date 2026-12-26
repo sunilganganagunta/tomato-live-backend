@@ -80,7 +80,7 @@ export function App() {
         {backendStatus === 'UNCONFIGURED' && (
           <div className="alert warn" style={{ marginBottom: '1rem' }}>
             <strong>Backend Pending Deployment:</strong> Set <code>VITE_API_BASE_URL</code> in Vercel to the
-            live HTTPS Azure backend URL once deployed. No localhost calls or mocked responses are used in
+            live HTTPS Render backend URL once deployed. No localhost calls or mocked responses are used in
             production.
           </div>
         )}

@@ -2,6 +2,7 @@ package com.tomatolive.dispatch.repository;
 
 import com.tomatolive.dispatch.domain.OfferStatus;
 import com.tomatolive.dispatch.domain.RiderOfferEntity;
+import com.tomatolive.dispatch.dto.DispatchDtos.RiderOfferItem;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
 import org.springframework.data.domain.Pageable;
@@ -18,12 +19,45 @@ import java.util.UUID;
 
 public interface RiderOfferRepository extends JpaRepository<RiderOfferEntity, UUID> {
 
+    public interface OfferLockKey {
+        UUID getId();
+        UUID getOrderId();
+        UUID getRiderId();
+    }
+
+    @Query("""
+            SELECT o.id AS id,
+                   o.orderId AS orderId,
+                   o.riderId AS riderId
+              FROM RiderOfferEntity o
+             WHERE o.id = :id
+            """)
+    Optional<OfferLockKey> findLockKeyById(@Param("id") UUID id);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM RiderOfferEntity o WHERE o.id = :id")
     Optional<RiderOfferEntity> findByIdForUpdate(@Param("id") UUID id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM RiderOfferEntity o WHERE o.orderId = :orderId AND o.status = :status")
+    List<RiderOfferEntity> findByOrderIdAndStatusForUpdate(@Param("orderId") UUID orderId, @Param("status") OfferStatus status);
+
     List<RiderOfferEntity> findByRiderIdAndStatusAndExpiresAtAfterOrderByOfferedAtDesc(
             UUID riderId, OfferStatus status, Instant now);
+
+    @Query("""
+            SELECT new com.tomatolive.dispatch.dto.DispatchDtos$RiderOfferItem(
+                o.id, o.orderId, o.expiresAt, o.distanceKm
+            )
+              FROM RiderOfferEntity o
+             WHERE o.riderId = :riderId
+               AND o.status = :status
+               AND o.expiresAt > :now
+             ORDER BY o.offeredAt DESC
+            """)
+    List<RiderOfferItem> findActiveOfferItems(@Param("riderId") UUID riderId,
+                                              @Param("status") OfferStatus status,
+                                              @Param("now") Instant now);
 
     List<RiderOfferEntity> findByOrderId(UUID orderId);
 
@@ -31,6 +65,17 @@ public interface RiderOfferRepository extends JpaRepository<RiderOfferEntity, UU
 
     @Query("SELECT o.riderId FROM RiderOfferEntity o WHERE o.orderId = :orderId AND o.status IN ('REJECTED', 'EXPIRED', 'SUPERSEDED')")
     List<UUID> findExcludedRiderIdsForOrder(@Param("orderId") UUID orderId);
+
+    @Query("""
+            SELECT o.id AS id,
+                   o.orderId AS orderId,
+                   o.riderId AS riderId
+              FROM RiderOfferEntity o
+             WHERE o.status = com.tomatolive.dispatch.domain.OfferStatus.PENDING
+               AND o.expiresAt <= :now
+             ORDER BY o.expiresAt ASC
+            """)
+    List<OfferLockKey> findExpiredPendingOfferKeys(@Param("now") Instant now, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))

@@ -61,6 +61,24 @@ public interface RiderRepository extends JpaRepository<RiderEntity, UUID> {
     @Modifying
     @Query("""
             UPDATE RiderEntity r
+               SET r.online = true,
+                   r.lastSeenAt = :now,
+                   r.lastLocationTs = :pingTs,
+                   r.currentLat = :lat,
+                   r.currentLng = :lng,
+                   r.updatedAt = :now
+             WHERE r.id = :riderId
+               AND (r.lastLocationTs IS NULL OR r.lastLocationTs <= :pingTs)
+            """)
+    int updateRiderLocationIfFresh(@Param("riderId") UUID riderId,
+                                   @Param("lat") double lat,
+                                   @Param("lng") double lng,
+                                   @Param("now") Instant now,
+                                   @Param("pingTs") Instant pingTs);
+
+    @Modifying
+    @Query("""
+            UPDATE RiderEntity r
                SET r.online = false,
                    r.updatedAt = :now
              WHERE r.online = true

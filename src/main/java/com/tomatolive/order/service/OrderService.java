@@ -363,7 +363,7 @@ public class OrderService {
     }
 
     private void createOrResetDispatchJob(UUID orderId) {
-        DispatchJobEntity job = dispatchJobRepository.findByOrderId(orderId).orElseGet(() -> {
+        DispatchJobEntity job = dispatchJobRepository.findByOrderIdForUpdate(orderId).orElseGet(() -> {
             DispatchJobEntity j = new DispatchJobEntity();
             j.setId(UUID.randomUUID());
             j.setOrderId(orderId);
@@ -376,18 +376,17 @@ public class OrderService {
     }
 
     private void handleCancellationCleanup(UUID orderId, Instant now) {
-        dispatchJobRepository.findByOrderId(orderId).ifPresent(job -> {
+        dispatchJobRepository.findByOrderIdForUpdate(orderId).ifPresent(job -> {
             job.setStatus(DispatchJobStatus.CANCELLED);
             dispatchJobRepository.save(job);
         });
 
-        List<RiderOfferEntity> offers = riderOfferRepository.findByOrderId(orderId);
-        for (RiderOfferEntity offer : offers) {
-            if (offer.getStatus() == OfferStatus.PENDING) {
-                offer.setStatus(OfferStatus.SUPERSEDED);
-                offer.setRespondedAt(now);
-                riderOfferRepository.save(offer);
-            }
+        List<RiderOfferEntity> pendingOffers =
+                riderOfferRepository.findByOrderIdAndStatusForUpdate(orderId, OfferStatus.PENDING);
+        for (RiderOfferEntity offer : pendingOffers) {
+            offer.setStatus(OfferStatus.SUPERSEDED);
+            offer.setRespondedAt(now);
+            riderOfferRepository.save(offer);
         }
 
         releaseActiveAssignment(orderId, "ORDER_CANCELLED", now);

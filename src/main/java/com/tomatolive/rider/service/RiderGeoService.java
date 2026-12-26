@@ -14,9 +14,11 @@ import org.springframework.data.geo.GeoResults;
 import org.springframework.data.geo.Metrics;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -49,14 +51,19 @@ public class RiderGeoService {
 
     public void updateRiderGeo(UUID riderId, double lat, double lng, Instant seenAt) {
         try {
-            // Redis Point expects (longitude, latitude)
-            redisTemplate.opsForGeo().add(RIDER_GEO_KEY, new Point(lng, lat), riderId.toString());
             long ttlSec = Math.max(90L, properties.getDispatch().getRiderOfflineThresholdSeconds() + 30L);
-            redisTemplate.opsForValue().set(
-                    RIDER_SEEN_PREFIX + riderId,
-                    String.valueOf(seenAt.toEpochMilli()),
-                    Duration.ofSeconds(ttlSec)
-            );
+            byte[] geoKeyBytes = RIDER_GEO_KEY.getBytes(StandardCharsets.UTF_8);
+            byte[] memberBytes = riderId.toString().getBytes(StandardCharsets.UTF_8);
+            byte[] seenKeyBytes = (RIDER_SEEN_PREFIX + riderId).getBytes(StandardCharsets.UTF_8);
+            byte[] seenValBytes = String.valueOf(seenAt.toEpochMilli()).getBytes(StandardCharsets.UTF_8);
+            Point point = new Point(lng, lat);
+
+            // Pipeline GEOADD + SETEX into a single network round-trip
+            redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
+                connection.geoCommands().geoAdd(geoKeyBytes, point, memberBytes);
+                connection.stringCommands().setEx(seenKeyBytes, ttlSec, seenValBytes);
+                return null;
+            });
         } catch (Exception ex) {
             log.warn("Redis GEO update failed for rider {} (error type={})",
                     riderId, ex.getClass().getSimpleName());

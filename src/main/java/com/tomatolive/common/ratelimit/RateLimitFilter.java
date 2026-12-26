@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Value;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.regex.Pattern;
 
 /**
  * Per-instance token-bucket limits for critical endpoints. The store is bounded
@@ -24,6 +25,8 @@ import java.time.Instant;
  */
 @Component
 public class RateLimitFilter extends OncePerRequestFilter {
+
+    private static final Pattern RIDER_LOCATION_PATH = Pattern.compile("^/api/riders/[^/]+/location$");
 
     private final TomatoLiveProperties properties;
     private final ObjectMapper objectMapper;
@@ -80,7 +83,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if ("/api/orders".equals(path)) {
             return new Rule("order_create", 120, 2.0);
         }
-        if (path.matches("^/api/riders/[^/]+/location$")) {
+        if (RIDER_LOCATION_PATH.matcher(path).matches()) {
             return new Rule("location_update", 600, 10.0);
         }
         if ("/api/support/ask".equals(path)) {

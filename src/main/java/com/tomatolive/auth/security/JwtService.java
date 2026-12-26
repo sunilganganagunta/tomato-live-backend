@@ -3,6 +3,7 @@ package com.tomatolive.auth.security;
 import com.tomatolive.auth.domain.RoleName;
 import com.tomatolive.config.TomatoLiveProperties;
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.stereotype.Service;
@@ -16,6 +17,7 @@ import java.util.UUID;
 public class JwtService {
 
     private final SecretKey signingKey;
+    private final JwtParser jwtParser;
     private final long expirationMs;
 
     public JwtService(TomatoLiveProperties properties) {
@@ -24,6 +26,7 @@ public class JwtService {
             throw new IllegalStateException("JWT_SECRET must be at least 32 characters long.");
         }
         this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        this.jwtParser = Jwts.parser().verifyWith(signingKey).build();
         this.expirationMs = properties.getSecurity().getJwtExpirationMs();
     }
 
@@ -58,9 +61,7 @@ public class JwtService {
     }
 
     public Claims parseAndValidate(String token) {
-        return Jwts.parser()
-                .verifyWith(signingKey)
-                .build()
+        return jwtParser
                 .parseSignedClaims(token)
                 .getPayload();
     }

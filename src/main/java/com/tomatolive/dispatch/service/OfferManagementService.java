@@ -11,6 +11,7 @@ import com.tomatolive.dispatch.dto.DispatchDtos.RiderOffersResponse;
 import com.tomatolive.dispatch.repository.DispatchJobRepository;
 import com.tomatolive.dispatch.repository.RiderAssignmentRepository;
 import com.tomatolive.dispatch.repository.RiderOfferRepository;
+import com.tomatolive.dispatch.repository.RiderOfferRepository.OfferLockKey;
 import com.tomatolive.order.domain.OrderEntity;
 import com.tomatolive.order.domain.OrderStatus;
 import com.tomatolive.order.dto.OrderDtos.OrderStatusChangedEvent;
@@ -72,15 +73,11 @@ public class OfferManagementService {
         this.properties = properties;
     }
 
-    @Transactional(readOnly = true)
     public RiderOffersResponse getOffersForRider(UUID riderId, AuthenticatedUser caller) {
         verifyRiderOwnership(riderId, caller);
         Instant now = Instant.now();
         List<RiderOfferItem> items = riderOfferRepository
-                .findByRiderIdAndStatusAndExpiresAtAfterOrderByOfferedAtDesc(riderId, OfferStatus.PENDING, now)
-                .stream()
-                .map(o -> new RiderOfferItem(o.getId(), o.getOrderId(), o.getExpiresAt(), o.getDistanceKm()))
-                .toList();
+                .findActiveOfferItems(riderId, OfferStatus.PENDING, now);
         return new RiderOffersResponse(items);
     }
 
@@ -89,15 +86,29 @@ public class OfferManagementService {
         verifyRiderOwnership(riderId, caller);
         Instant now = Instant.now();
 
-        // 1. Lock the offer row (serializes against OfferTimeoutWorker and concurrent accept calls)
-        RiderOfferEntity offer = riderOfferRepository.findByIdForUpdate(offerId)
+        // Scalar pre-lookup prevents L1-cache staleness while establishing global lock order:
+        // orders -> dispatch_jobs -> rider_offers -> riders (prevents AB-BA deadlocks with OrderService).
+        OfferLockKey key = riderOfferRepository.findLockKeyById(offerId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "OFFER_NOT_FOUND",
                         "Offer not found: " + offerId));
 
-        if (!offer.getRiderId().equals(riderId)) {
+        if (!key.getRiderId().equals(riderId)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
                     "This offer belongs to a different rider.");
         }
+
+        // 1. Lock the order row first (matches OrderService and DispatchEngineService)
+        OrderEntity order = orderRepository.findByIdForUpdate(key.getOrderId())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND",
+                        "Order not found for offer."));
+
+        // 2. Lock the dispatch job row (if present)
+        DispatchJobEntity job = dispatchJobRepository.findByOrderIdForUpdate(order.getId()).orElse(null);
+
+        // 3. Lock the offer row (fresh DB snapshot after upstream locks are held)
+        RiderOfferEntity offer = riderOfferRepository.findByIdForUpdate(offerId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "OFFER_NOT_FOUND",
+                        "Offer not found: " + offerId));
 
         if (offer.getStatus() == OfferStatus.EXPIRED ||
                 (offer.getStatus() == OfferStatus.PENDING && !offer.getExpiresAt().isAfter(now))) {
@@ -105,14 +116,14 @@ public class OfferManagementService {
                 offer.setStatus(OfferStatus.EXPIRED);
                 offer.setRespondedAt(now);
                 riderOfferRepository.save(offer);
-                dispatchJobRepository.findByOrderIdForUpdate(offer.getOrderId()).ifPresent(job -> {
-                    if (job.getStatus() == DispatchJobStatus.OFFER_SENT) {
+                if (order.getStatus() == OrderStatus.READY) {
+                    if (job != null && job.getStatus() == DispatchJobStatus.OFFER_SENT) {
                         job.setStatus(DispatchJobStatus.QUEUED);
                         job.setNextRetryAt(now);
                         dispatchJobRepository.save(job);
                     }
-                });
-                queuePublisher.publishOrderReady(offer.getOrderId());
+                    queuePublisher.publishOrderReady(offer.getOrderId());
+                }
             }
             throw new OfferExpiredException("Offer has expired and can no longer be accepted.");
         }
@@ -121,11 +132,6 @@ public class OfferManagementService {
             throw new ApiException(HttpStatus.CONFLICT, "OFFER_NOT_PENDING",
                     "Offer is in status " + offer.getStatus() + " and cannot be accepted.");
         }
-
-        // 2. Lock the order row
-        OrderEntity order = orderRepository.findByIdForUpdate(offer.getOrderId())
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND",
-                        "Order not found for offer."));
 
         if (order.getStatus() != OrderStatus.READY) {
             throw new ApiException(HttpStatus.CONFLICT, "ORDER_NOT_READY",
@@ -138,7 +144,7 @@ public class OfferManagementService {
                     "Order has already been assigned to another rider.");
         }
 
-        // 3. Lock the rider row and verify online status + reserve capacity atomically
+        // 4. Lock the rider row and verify online status + reserve capacity atomically
         RiderEntity rider = riderRepository.findByIdForUpdate(riderId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "RIDER_NOT_FOUND",
                         "Rider not found: " + riderId));
@@ -155,7 +161,7 @@ public class OfferManagementService {
                     "Rider has reached maximum concurrent order capacity (" + rider.getCapacity() + ").");
         }
 
-        // 4. Create active assignment (enforced unique per order by uq_active_assignment_per_order)
+        // 5. Create active assignment (enforced unique per order by uq_active_assignment_per_order)
         try {
             RiderAssignmentEntity assignment = new RiderAssignmentEntity();
             assignment.setId(UUID.randomUUID());
@@ -169,7 +175,7 @@ public class OfferManagementService {
                     "Order was concurrently assigned to another rider.");
         }
 
-        // 5. Update offer, order, and dispatch job
+        // 6. Update offer, order, and dispatch job
         offer.setStatus(OfferStatus.ACCEPTED);
         offer.setRespondedAt(now);
         riderOfferRepository.save(offer);
@@ -177,10 +183,10 @@ public class OfferManagementService {
         order.setAssignedRiderId(riderId);
         orderRepository.save(order);
 
-        dispatchJobRepository.findByOrderIdForUpdate(order.getId()).ifPresent(job -> {
+        if (job != null) {
             job.setStatus(DispatchJobStatus.ASSIGNED);
             dispatchJobRepository.save(job);
-        });
+        }
 
         OrderTrackingEventEntity trackingEvent = new OrderTrackingEventEntity();
         trackingEvent.setId(UUID.randomUUID());
@@ -204,14 +210,22 @@ public class OfferManagementService {
         verifyRiderOwnership(riderId, caller);
         Instant now = Instant.now();
 
-        RiderOfferEntity offer = riderOfferRepository.findByIdForUpdate(offerId)
+        OfferLockKey key = riderOfferRepository.findLockKeyById(offerId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "OFFER_NOT_FOUND",
                         "Offer not found: " + offerId));
 
-        if (!offer.getRiderId().equals(riderId)) {
+        if (!key.getRiderId().equals(riderId)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
                     "This offer belongs to a different rider.");
         }
+
+        // Consistent global lock order: orders -> dispatch_jobs -> rider_offers
+        OrderEntity order = orderRepository.findByIdForUpdate(key.getOrderId()).orElse(null);
+        DispatchJobEntity job = dispatchJobRepository.findByOrderIdForUpdate(key.getOrderId()).orElse(null);
+
+        RiderOfferEntity offer = riderOfferRepository.findByIdForUpdate(offerId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "OFFER_NOT_FOUND",
+                        "Offer not found: " + offerId));
 
         if (offer.getStatus() != OfferStatus.PENDING) {
             throw new ApiException(HttpStatus.CONFLICT, "OFFER_NOT_PENDING",
@@ -222,13 +236,14 @@ public class OfferManagementService {
         offer.setRespondedAt(now);
         riderOfferRepository.save(offer);
 
-        dispatchJobRepository.findByOrderIdForUpdate(offer.getOrderId()).ifPresent(job -> {
-            job.setStatus(DispatchJobStatus.QUEUED);
-            job.setNextRetryAt(now);
-            dispatchJobRepository.save(job);
-        });
-
-        queuePublisher.publishOrderReady(offer.getOrderId());
+        if (order != null && order.getStatus() == OrderStatus.READY) {
+            if (job != null) {
+                job.setStatus(DispatchJobStatus.QUEUED);
+                job.setNextRetryAt(now);
+                dispatchJobRepository.save(job);
+            }
+            queuePublisher.publishOrderReady(offer.getOrderId());
+        }
 
         return new OfferActionResponse(offer.getId(), offer.getOrderId(), riderId, OfferStatus.REJECTED.name(), now);
     }

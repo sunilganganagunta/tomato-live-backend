@@ -1,6 +1,6 @@
 # Tomato Live - 20-Minute Technical Walkthrough
 
-This walkthrough is grounded in the inspected source and current test report. It does not claim that a public deployment, real PostgreSQL/PostGIS, Redis 7.4, or an external LLM provider was verified. Adjust the script to describe your own contribution honestly: say "the project implements" for code you did not personally write.
+This walkthrough is grounded in the inspected source, verified Maven/Testcontainers suites, and isolated Docker production-profile benchmarks (`26 December 2026`). Public backend deployment via the [render.yaml](../render.yaml) Free Demo (`singapore`) is still **pending account-owner approval**, so do not claim a public backend URL is live until deployed and verified. Adjust the script to describe your own contribution honestly: say "the project implements" for code you did not personally write.
 
 ## 0:00-1:00 - Introduction and problem
 
@@ -24,7 +24,7 @@ Tomato Live is a food-delivery backend project. The main challenge is coordinati
 
 ### Demo
 
-Show the architecture diagram. State whether the demo is local or public. No public backend URL has been verified, so do not call it live.
+Show the architecture diagram and `https://tomato-live-black.vercel.app` (noting the backend API URL is pending Render approval, so run demos against the verified local Docker stack).
 
 ### Likely question
 
@@ -55,12 +55,12 @@ The flow is HTTP controller -> service -> repository. Spring Security authentica
 
 ### Demo
 
-Open `/docs` and `/v3/api-docs` only if a running service actually responds. Otherwise show the source-level endpoint documentation and say runtime verification is pending.
+Open local `http://localhost:8080/docs` and `http://localhost:8080/v3/api-docs` on the running Docker stack (public Render `/docs` is pending deployment approval).
 
 ### Likely question
 
 **What if Redis is down just after the order is ready?**
-The order and dispatch job are committed to PostgreSQL first. The worker's recovery loop can retry queued database jobs. This recovery path still needs verification against real services.
+The order and dispatch job are committed to PostgreSQL first (`dispatch_jobs` row with status `QUEUED`). Even if Redis is temporarily down or misses an event, `DispatchStreamWorker.recoverAndRetryJobs` polls due `QUEUED`/`EXHAUSTED` jobs in short per-order transactions, while `reclaimPendingRedisMessages` claims un-ACKed PEL messages older than 15 seconds. Both Redis Streams consumer groups (`DispatchStreamRedisIT`) and DB recovery paths are verified.
 
 ## 4:00-7:00 - Authentication and order creation
 
@@ -164,7 +164,7 @@ When food is ready, the API does not wait while it searches for a rider. A worke
 
 ### Demo
 
-Show the dispatch worker and the test that races offer acceptance. The current Maven suite includes dispatch concurrency tests using H2/mocked Redis; do not describe them as a production database stress test.
+Show `DispatchStreamWorker` (3-thread batch worker with shared non-blocking `XREADGROUP`, 20ms poll), `DispatchEngineService` (chunked candidate queries, 250ms macro surge snapshot, `TransactionSynchronizationManager` in-flight slot guard), and `DispatchRaceIntegrationTest`. Explain that both in-memory race tests AND isolated Docker 200-order/100-rider PostgreSQL + Redis benchmarks passed (`200/200` assigned, `0` duplicate active assignments, `0` capacity violations).
 
 ### Likely questions
 
@@ -182,9 +182,7 @@ Rider phones send coordinates. Redis keeps the latest position, and customers ca
 
 ### Technical explanation
 
-`RiderLocationService` validates coordinates and timestamps, updates Redis GEO, and selectively writes location history. `RiderOfflineSweepJob` checks for riders that have not pinged within the configured 60-second threshold. `LiveTrackingService.subscribe` checks order ownership, creates an `SseEmitter`, and sends an initial snapshot. Events are published when order status or rider location changes. `EtaCalculationService` uses Haversine distance, average speed, remaining preparation time, and an optional surge multiplier.
-
-The emitter timeout is 30 minutes and no periodic heartbeat is implemented. An Internet-facing proxy may close an idle SSE stream, so reconnect and timeout behavior must be tested on the chosen host.
+`RiderLocationService` validates coordinates and timestamps, updates Redis GEO (`GEOADD` + 90s TTL pipelined in one round-trip) outside PostgreSQL transactions on every ping, throttles redundant PostgreSQL `riders` updates to 3 seconds / 100 meters (always syncing explicit timestamps immediately), and selectively persists `rider_locations` history (60s / 250m). `RiderOfflineSweepJob` marks silent riders (`> 60s`) offline and evicts Redis GEO + sync cache entries. `LiveTrackingService.subscribe` checks order ownership, creates a 30-minute `SseEmitter`, and pushes live `order_status`, `rider_location`, and `eta_update` events; `frontend/src/lib/sse.ts` consumes this stream cross-origin via `fetch` `ReadableStream` with `Authorization: Bearer` headers.
 
 ### Source files
 
@@ -237,47 +235,50 @@ Ask about a local test order. Point out the `source`, `llm_used`, status, and ET
 **How do you reduce hallucinations?**
 Use authorized backend tools for facts, keep structured values authoritative, and provide deterministic fallback behavior when the model is absent.
 
-## 17:00-19:00 - Testing, evidence, and limitations
+## 17:00-19:00 - Testing, evidence, and performance results
 
 ### Simple explanation
 
-The current verified evidence is 28 passing Java 25 tests and a successful package build. These checks do not prove a running Docker stack or public service.
+We verified **38 unit/MVC tests**, **4 real PostgreSQL/PostGIS & Redis Testcontainers integration tests**, **5 frontend Vitest + Vite build checks**, **8 production-profile Docker contract checks** (HMAC, SSE, offer expiry, offline sweep, AI support) + Actuator probe checks, and a full **200-order / 100-moving-rider concurrent benchmark** with zero duplicates and zero errors.
 
 ### Technical explanation
 
-The latest clean test run passed 28 tests with zero failures, errors, or skips; packaging also passed. The test profile uses H2 and mocked Redis. Docker Desktop is not running and its Linux engine is unavailable. No real PostGIS, Redis Streams, public API, or load-test results are verified in this validation.
+- **Surefire (`mvn -B clean test package`)**: **38/38 passed** (0 failures, 0 errors, 0 skipped), including 3 `DispatchEngineServicePruningTest` regression tests, `CloudServiceUrlsTest` `spring.factories` verification, and `RiderOfflineSweepJobTest`.
+- **Testcontainers Failsafe (`mvn -B -Pintegration-test verify`)**: **4/4 passed** against real disposable `postgis/postgis:16-3.4-alpine` and `redis:7.4-alpine` (`CancelVsAcceptPostgresIT`, `PostgresPostgisIT`, `RiderGeoRedisIT`, `DispatchStreamRedisIT`).
+- **200-Order / 100-Rider Primary Benchmark (`2.0 vCPU / 1 GiB`, `DB_POOL_MAX=15`, `G1GC`)**: **`200/200` assigned & delivered**, `0` pending, `0` failed, `0` conflicts, **`0` duplicate assignments**, **`0` capacity violations**, `0` Hikari timeouts, `0` errors, Redis `lag=0`/`pending=0`; Avg **`27.99 s`**, P95 **`36.55 s`**, RSS `521–575.6 MiB`. (With `SerialGC` at `DB_POOL_MAX=12`: `200/200` assigned, Avg `29.33 s`, lower RSS `447.4–479.4 MiB`.)
 
 ### Source and evidence files
 
 - [TESTING_REPORT.md](TESTING_REPORT.md)
+- [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
 - [Dockerfile](../Dockerfile)
 - [docker-compose.yml](../docker-compose.yml)
 - [DispatchRaceIntegrationTest.java](../src/test/java/com/tomatolive/DispatchRaceIntegrationTest.java)
 
 ### Speaking script
 
-> "The verified result is 28 passing Java 25 tests and a successful package build. The tests use H2 and mocked Redis, so they check application logic but not real PostGIS or Redis behavior. Docker is unavailable and there is no verified public URL, so I am not claiming a live deployment or production throughput."
+> "Beyond 38 unit and MVC tests and 4 Testcontainers PostGIS/Redis integration tests, we benchmarked the containerized production image under 200 concurrent orders and 100 moving riders. By caching `JwtParser`, removing per-poll blocking Redis sockets, offloading Redis GEO out of Postgres transactions, and introducing 3-thread batch dispatch with an in-flight rider slot guard, the `2.0 vCPU` `G1GC` container completed 200/200 deliveries with zero errors, zero Hikari timeouts, and zero duplicate assignments. Public Render deployment is pending approval."
 
 ### Likely question
 
-**What is the next verification step?**
-Start Docker Desktop, confirm the Linux engine is healthy, and only then test the real database/PostGIS and Redis services. Public deployment still requires explicit cost approval.
+**What remaining cloud verification is needed?**
+Approve Git push + the Render Free Demo Blueprint ([render.yaml](../render.yaml), `singapore`: single unified Free Web with `DISPATCH_WORKER_ENABLED=true`, Free Postgres 16 + PostGIS, and Free Valkey 8 Key Value with `persistenceMode: off`), noting the 15-min Web spin-down, 30-day Postgres expiration, and volatile cache caveats (with paid continuous options documented in [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)), then wire `VITE_API_BASE_URL` on Vercel (`https://tomato-live-black.vercel.app`).
 
 ## 19:00-20:00 - Conclusion
 
 ### Speaking script
 
-> "Tomato Live demonstrates how a backend can combine Spring Security, transactional PostgreSQL state, Redis-based dispatch, and customer tracking while keeping authorization checks at each order boundary. The source and test suite are useful evidence, but real infrastructure and a public deployment are still pending. I would verify those next rather than overstate what has been proven."
+> "Tomato Live combines Spring Security, transactional PostgreSQL/PostGIS state, Redis GEO and Streams, live SSE tracking, and tool-grounded support with verified `200/200` concurrent dispatch safety. Our frontend is live on Vercel, and once our Render Free Demo Web Service, Free Postgres + PostGIS, and Free Valkey 8 Key Value Blueprint is approved and wired, the full public stack is ready for demonstration."
 
 ### What to show
 
-Close with the architecture diagram, the test report, and the known limitations. State clearly that the GitHub project is public and date-eligible, but local changes are not pushed and no public application URL is verified.
+Close with the architecture diagram, the `200/200` `G1GC` benchmark table, and `https://tomato-live-black.vercel.app`. State clearly that the GitHub repo is public (`https://github.com/sunilganganagunta/tomato-live-backend`), latest local optimizations await final commit/push approval, and public backend deployment is pending.
 
 ### Likely question
 
-**Which part should be improved first?**
+**Which part should be improved next?**
 
-Verify the production-like database and Redis stack, then test SSE through the actual public proxy and run a controlled load test before making availability or performance claims.
+Verify Flyway migrations, Valkey 8 GEO/Streams commands, and cross-origin HTTPS SSE end-to-end against Render (`singapore`) once approved, and consider Redis Pub/Sub SSE fan-out if scaling horizontally beyond one Web instance.
 
 ## Beginner Telugu glossary
 

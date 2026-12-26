@@ -23,17 +23,28 @@ public class RiderOfflineSweepJob {
 
     private final RiderRepository riderRepository;
     private final RiderGeoService riderGeoService;
+    private final RiderLocationService riderLocationService;
     private final TomatoLiveProperties properties;
 
     public RiderOfflineSweepJob(RiderRepository riderRepository,
                                 RiderGeoService riderGeoService,
+                                RiderLocationService riderLocationService,
                                 TomatoLiveProperties properties) {
         this.riderRepository = riderRepository;
         this.riderGeoService = riderGeoService;
+        this.riderLocationService = riderLocationService;
         this.properties = properties;
     }
 
     @Scheduled(fixedDelay = 10000)
+    @Transactional
+    public void sweepScheduledOfflineRiders() {
+        if (!properties.getDispatch().isWorkerEnabled()) {
+            return;
+        }
+        markOfflineRiders();
+    }
+
     @Transactional
     public void markOfflineRiders() {
         Instant now = Instant.now();
@@ -48,6 +59,7 @@ public class RiderOfflineSweepJob {
             int updated = riderRepository.markStaleRidersOffline(cutoff, now);
             for (RiderEntity rider : staleRiders) {
                 riderGeoService.removeRiderGeo(rider.getId());
+                riderLocationService.evictRiderSyncState(rider.getId());
             }
             log.debug("Marked {} stale rider(s) offline", updated);
         }

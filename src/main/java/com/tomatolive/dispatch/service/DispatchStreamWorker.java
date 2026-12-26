@@ -5,6 +5,7 @@ import com.tomatolive.dispatch.domain.DispatchJobEntity;
 import com.tomatolive.dispatch.domain.DispatchJobStatus;
 import com.tomatolive.dispatch.repository.DispatchJobRepository;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
@@ -13,13 +14,16 @@ import org.springframework.data.redis.connection.stream.*;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Independent background worker consuming Redis Stream dispatch jobs via Consumer Groups,
@@ -36,8 +40,19 @@ public class DispatchStreamWorker {
     private final DispatchQueuePublisher queuePublisher;
     private final TomatoLiveProperties properties;
 
+    private static final int DISPATCH_BATCH_SIZE = 24;
+    private static final int DISPATCH_WORKER_THREADS = 3;
+
     private final String consumerName = "worker-" + UUID.randomUUID().toString().substring(0, 8);
     private final AtomicBoolean groupInitialized = new AtomicBoolean(false);
+    private final AtomicInteger threadSeq = new AtomicInteger(1);
+    private final ExecutorService dispatchExecutor = Executors.newFixedThreadPool(
+            DISPATCH_WORKER_THREADS,
+            r -> {
+                Thread t = new Thread(r, "dispatch-batch-" + threadSeq.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            });
 
     public DispatchStreamWorker(StringRedisTemplate redisTemplate,
                                 DispatchEngineService dispatchEngineService,
@@ -49,6 +64,11 @@ public class DispatchStreamWorker {
         this.dispatchJobRepository = dispatchJobRepository;
         this.queuePublisher = queuePublisher;
         this.properties = properties;
+    }
+
+    @PreDestroy
+    public void shutdownExecutor() {
+        dispatchExecutor.shutdown();
     }
 
     @PostConstruct
@@ -83,7 +103,7 @@ public class DispatchStreamWorker {
         }
     }
 
-    @Scheduled(fixedDelay = 50)
+    @Scheduled(fixedDelay = 20)
     public void pollStream() {
         if (!properties.getDispatch().isWorkerEnabled()) {
             return;
@@ -97,17 +117,24 @@ public class DispatchStreamWorker {
         String group = properties.getDispatch().getConsumerGroup();
 
         try {
+            // Non-blocking XREADGROUP on @Scheduled(fixedDelay = 20) uses the shared Lettuce connection
+            // and dispatches each batch across a small bounded worker pool while preserving backpressure.
             @SuppressWarnings("unchecked")
             List<MapRecord<String, Object, Object>> messages = redisTemplate.opsForStream().read(
                     Consumer.from(group, consumerName),
-                    StreamReadOptions.empty().count(50).block(Duration.ofMillis(25)),
+                    StreamReadOptions.empty().count(DISPATCH_BATCH_SIZE),
                     StreamOffset.create(streamKey, ReadOffset.lastConsumed())
             );
             if (messages == null || messages.isEmpty()) {
                 return;
             }
-            for (MapRecord<String, Object, Object> msg : messages) {
-                handleRecord(streamKey, group, msg);
+            if (messages.size() == 1) {
+                handleRecord(streamKey, group, messages.get(0));
+            } else {
+                List<CompletableFuture<Void>> futures = messages.stream()
+                        .map(msg -> CompletableFuture.runAsync(() -> handleRecord(streamKey, group, msg), dispatchExecutor))
+                        .toList();
+                CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
             }
         } catch (Exception ex) {
             groupInitialized.set(false);
@@ -116,43 +143,47 @@ public class DispatchStreamWorker {
     }
 
     /**
-     * Recovers pending messages from crashed workers AND retries QUEUED / EXHAUSTED DB outbox jobs.
+     * Retries QUEUED / EXHAUSTED DB outbox jobs in short per-order transactions
+     * (handles EXHAUSTED orders waiting for riders, or jobs when Redis was briefly down).
      */
     @Scheduled(fixedDelay = 1000)
-    @Transactional
     public void recoverAndRetryJobs() {
         if (!properties.getDispatch().isWorkerEnabled()) {
             return;
         }
 
-        // 1. Reclaim stale un-ACKed messages from Redis Stream PEL (crashed worker recovery)
-        reclaimPendingRedisMessages();
-
-        // 2. Retry DB outbox jobs (handles EXHAUSTED orders waiting for riders, or jobs when Redis was briefly down)
         Instant now = Instant.now();
-        List<DispatchJobEntity> dueJobs = dispatchJobRepository.findDueRetryJobsForUpdate(
+        List<DispatchJobEntity> dueJobs = dispatchJobRepository.findDueRetryJobs(
                 List.of(DispatchJobStatus.QUEUED, DispatchJobStatus.EXHAUSTED),
                 now,
-                PageRequest.of(0, 100)
+                PageRequest.of(0, 25)
         );
         for (DispatchJobEntity job : dueJobs) {
-            // Skip jobs created < 1 second ago if they are QUEUED (let primary stream consumer handle first)
+            // Give the Redis Stream consumer priority on fresh QUEUED jobs during bursts
             if (job.getStatus() == DispatchJobStatus.QUEUED &&
-                    job.getUpdatedAt().isAfter(now.minusSeconds(2))) {
+                    job.getUpdatedAt().isAfter(now.minusSeconds(5))) {
                 continue;
             }
             if (job.getAttemptCount() >= properties.getDispatch().getMaxRetries() * 12) {
-                job.setStatus(DispatchJobStatus.DEAD_LETTER);
-                dispatchJobRepository.save(job);
+                dispatchEngineService.markDeadLetter(job.getOrderId(), "Max retry budget exceeded");
                 queuePublisher.publishDeadLetter(job.getOrderId(), "Max retry budget exceeded");
                 continue;
             }
-            dispatchEngineService.processOrderDispatch(job.getOrderId());
+            try {
+                dispatchEngineService.processOrderDispatch(job.getOrderId());
+            } catch (Exception ex) {
+                log.warn("Retry dispatch failed for order {} (error type={})",
+                        job.getOrderId(), ex.getClass().getSimpleName());
+            }
         }
     }
 
-    private void reclaimPendingRedisMessages() {
-        if (!groupInitialized.get()) {
+    /**
+     * Reclaims stale un-ACKed messages from Redis Stream PEL without holding an outer DB transaction.
+     */
+    @Scheduled(fixedDelay = 2000)
+    public void reclaimPendingRedisMessages() {
+        if (!properties.getDispatch().isWorkerEnabled() || !groupInitialized.get()) {
             return;
         }
         String streamKey = properties.getDispatch().getStreamKey();

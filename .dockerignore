@@ -5,6 +5,7 @@
 target
 out
 logs
+frontend/node_modules
 .env
 .env.*
 **/*.pem

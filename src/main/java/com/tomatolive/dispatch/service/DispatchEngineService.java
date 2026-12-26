@@ -21,9 +21,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -37,6 +40,8 @@ public class DispatchEngineService {
 
     private static final Logger log = LoggerFactory.getLogger(DispatchEngineService.class);
 
+    private static final long SURGE_CACHE_NANOS = 250_000_000L;
+
     private final OrderRepository orderRepository;
     private final RestaurantRepository restaurantRepository;
     private final RiderRepository riderRepository;
@@ -46,6 +51,9 @@ public class DispatchEngineService {
     private final RiderAssignmentRepository riderAssignmentRepository;
     private final OrderTrackingEventRepository trackingEventRepository;
     private final TomatoLiveProperties properties;
+    private final Object inFlightLock = new Object();
+    private final Map<UUID, Integer> inFlightOffers = new ConcurrentHashMap<>();
+    private volatile SurgeSnapshot lastSurgeSnapshot;
 
     public DispatchEngineService(OrderRepository orderRepository,
                                  RestaurantRepository restaurantRepository,
@@ -124,56 +132,50 @@ public class DispatchEngineService {
 
         Set<UUID> excludedRiders = new HashSet<>(riderOfferRepository.findExcludedRiderIdsForOrder(orderId));
 
-        List<UUID> candidateIds = nearby.stream()
-                .map(NearbyRiderCandidate::riderId)
-                .filter(id -> !excludedRiders.contains(id))
+        List<NearbyRiderCandidate> filteredCandidates = nearby.stream()
+                .filter(c -> !excludedRiders.contains(c.riderId()))
                 .toList();
 
-        if (candidateIds.isEmpty()) {
+        if (filteredCandidates.isEmpty()) {
             markExhaustedForRetry(job, now, "No nearby non-excluded riders in Redis GEO");
             return;
         }
 
-        Map<UUID, RiderEntity> ridersById = riderRepository.findAllById(candidateIds).stream()
-                .collect(Collectors.toMap(RiderEntity::getId, Function.identity()));
+        // Compute surge demand-to-rider ratio (Bonus 2) with short burst cache
+        boolean surgeActive = isSurgeActive(offlineCutoff);
 
-        // Count active PENDING offers per candidate rider so offers fan out across all idle riders
-        // instead of flooding a single nearest rider beyond their remaining capacity
-        Map<UUID, Long> pendingCountsByRider = new HashMap<>();
-        for (Object[] row : riderOfferRepository.countActivePendingOffersByRider(candidateIds, now)) {
-            pendingCountsByRider.put((UUID) row[0], ((Number) row[1]).longValue());
-        }
-
-        // Compute surge demand-to-rider ratio (Bonus 2)
-        long activeDemand = orderRepository.countByStatusIn(List.of(OrderStatus.READY, OrderStatus.ACCEPTED));
-        long availableRiders = Math.max(1L, riderRepository.countAvailableOnlineRiders(offlineCutoff));
-        double demandRatio = (double) activeDemand / availableRiders;
-        boolean surgeActive = demandRatio >= properties.getDispatch().getSurgeDemandRatioThreshold();
-
+        boolean sortedAscByDistance = isSortedAscendingByDistance(filteredCandidates);
         ScoredCandidate best = null;
-        for (NearbyRiderCandidate candidate : nearby) {
-            RiderEntity rider = ridersById.get(candidate.riderId());
-            if (rider == null) {
-                continue;
+        Set<UUID> skipRiders = new HashSet<>();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            best = selectBestCandidate(filteredCandidates, sortedAscByDistance, order, restaurant,
+                    offlineCutoff, surgeActive, now, skipRiders);
+            if (best == null) {
+                break;
             }
-            long pendingOffers = pendingCountsByRider.getOrDefault(rider.getId(), 0L);
-            if (!isRiderEligible(rider, offlineCutoff, pendingOffers)) {
-                continue;
+            if (tryReserveInFlightSlot(best.rider(), best.pendingOffers())) {
+                break;
             }
-            // Bonus 1: if rider already has an active order, verify batch compatibility
-            if (rider.getActiveOrderCount() > 0 && !isBatchCompatible(rider.getId(), order, restaurant)) {
-                continue;
-            }
-
-            double score = computeAssignmentScore(candidate.distanceKm(), rider, pendingOffers, surgeActive);
-            if (best == null || score < best.score()) {
-                best = new ScoredCandidate(rider, candidate.distanceKm(), score);
-            }
+            skipRiders.add(best.rider().getId());
+            best = null;
         }
 
         if (best == null) {
             markExhaustedForRetry(job, now, "All nearby riders are offline, busy, at capacity, or excluded");
             return;
+        }
+
+        UUID reservedRiderId = best.rider().getId();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    releaseInFlightSlot(reservedRiderId);
+                }
+            });
+        } else {
+            // Release immediately in non-transactional unit tests
+            releaseInFlightSlot(reservedRiderId);
         }
 
         int offerTtl = properties.getDispatch().getOfferTtlSeconds();
@@ -259,6 +261,28 @@ public class DispatchEngineService {
         return distanceKm + pendingPenalty + (rider.getActiveOrderCount() * 0.25);
     }
 
+    private boolean isSortedAscendingByDistance(List<NearbyRiderCandidate> candidates) {
+        double prev = 0.0;
+        for (NearbyRiderCandidate c : candidates) {
+            if (c.distanceKm() < prev) {
+                return false;
+            }
+            prev = c.distanceKm();
+        }
+        return true;
+    }
+
+    @Transactional
+    public void markDeadLetter(UUID orderId, String reason) {
+        dispatchJobRepository.findByOrderIdForUpdate(orderId).ifPresent(job -> {
+            if (job.getStatus() == DispatchJobStatus.QUEUED || job.getStatus() == DispatchJobStatus.EXHAUSTED) {
+                job.setStatus(DispatchJobStatus.DEAD_LETTER);
+                job.setLastError(reason);
+                dispatchJobRepository.save(job);
+            }
+        });
+    }
+
     private void markExhaustedForRetry(DispatchJobEntity job, Instant now, String reason) {
         int nextAttempt = job.getAttemptCount() + 1;
         job.setAttemptCount(nextAttempt);
@@ -282,5 +306,112 @@ public class DispatchEngineService {
         trackingEventRepository.save(event);
     }
 
-    private record ScoredCandidate(RiderEntity rider, double distanceKm, double score) {}
+    private ScoredCandidate selectBestCandidate(List<NearbyRiderCandidate> filteredCandidates,
+                                                 boolean sortedAscByDistance,
+                                                 OrderEntity order,
+                                                 RestaurantEntity restaurant,
+                                                 Instant offlineCutoff,
+                                                 boolean surgeActive,
+                                                 Instant now,
+                                                 Set<UUID> skipRiders) {
+        ScoredCandidate best = null;
+        int chunkSize = 25;
+        for (int start = 0; start < filteredCandidates.size(); start += chunkSize) {
+            List<NearbyRiderCandidate> chunk = filteredCandidates.subList(
+                    start, Math.min(filteredCandidates.size(), start + chunkSize));
+            if (sortedAscByDistance && best != null && chunk.get(0).distanceKm() >= best.score()) {
+                break;
+            }
+
+            List<UUID> chunkIds = chunk.stream()
+                    .map(NearbyRiderCandidate::riderId)
+                    .filter(id -> !skipRiders.contains(id))
+                    .toList();
+            if (chunkIds.isEmpty()) {
+                continue;
+            }
+
+            Map<UUID, RiderEntity> ridersById = riderRepository.findAllById(chunkIds).stream()
+                    .collect(Collectors.toMap(RiderEntity::getId, Function.identity()));
+
+            // Count active PENDING offers per candidate rider so offers fan out across all idle riders
+            // instead of flooding a single nearest rider beyond their remaining capacity
+            Map<UUID, Long> pendingCountsByRider = new HashMap<>();
+            for (Object[] row : riderOfferRepository.countActivePendingOffersByRider(chunkIds, now)) {
+                pendingCountsByRider.put((UUID) row[0], ((Number) row[1]).longValue());
+            }
+
+            for (NearbyRiderCandidate candidate : chunk) {
+                if (skipRiders.contains(candidate.riderId())) {
+                    continue;
+                }
+                // nearby is sorted ascending by distanceKm >= 0 and all score penalties are >= 0,
+                // so score >= candidate.distanceKm() always holds; once distanceKm >= best.score(),
+                // no subsequent candidate can achieve a lower score (even under surge pricing).
+                if (sortedAscByDistance && best != null && candidate.distanceKm() >= best.score()) {
+                    break;
+                }
+                RiderEntity rider = ridersById.get(candidate.riderId());
+                if (rider == null) {
+                    continue;
+                }
+                long dbPending = pendingCountsByRider.getOrDefault(rider.getId(), 0L);
+                long effectivePending = pendingCountsOf(rider.getId(), dbPending);
+                if (!isRiderEligible(rider, offlineCutoff, effectivePending)) {
+                    continue;
+                }
+                double score = computeAssignmentScore(candidate.distanceKm(), rider, effectivePending, surgeActive);
+                if (best != null && score >= best.score()) {
+                    continue;
+                }
+                // Bonus 1: verify batch compatibility only when this active rider can beat current best
+                if (rider.getActiveOrderCount() > 0 && !isBatchCompatible(rider.getId(), order, restaurant)) {
+                    continue;
+                }
+                best = new ScoredCandidate(rider, candidate.distanceKm(), score, dbPending);
+            }
+        }
+        return best;
+    }
+
+    private boolean isSurgeActive(Instant offlineCutoff) {
+        long nowNanos = System.nanoTime();
+        SurgeSnapshot snap = lastSurgeSnapshot;
+        if (snap == null || (nowNanos - snap.capturedAtNanos()) >= SURGE_CACHE_NANOS) {
+            long activeDemand = orderRepository.countByStatusIn(List.of(OrderStatus.READY, OrderStatus.ACCEPTED));
+            long availableRiders = Math.max(1L, riderRepository.countAvailableOnlineRiders(offlineCutoff));
+            snap = new SurgeSnapshot((double) activeDemand / availableRiders, nowNanos);
+            lastSurgeSnapshot = snap;
+        }
+        return snap.demandRatio() >= properties.getDispatch().getSurgeDemandRatioThreshold();
+    }
+
+    private long pendingCountsOf(UUID riderId, long dbPending) {
+        return dbPending + inFlightOffers.getOrDefault(riderId, 0);
+    }
+
+    private boolean tryReserveInFlightSlot(RiderEntity rider, long dbPending) {
+        synchronized (inFlightLock) {
+            int inFlight = inFlightOffers.getOrDefault(rider.getId(), 0);
+            if (rider.getActiveOrderCount() + dbPending + inFlight >= rider.getCapacity()) {
+                return false;
+            }
+            inFlightOffers.put(rider.getId(), inFlight + 1);
+            return true;
+        }
+    }
+
+    private void releaseInFlightSlot(UUID riderId) {
+        synchronized (inFlightLock) {
+            Integer current = inFlightOffers.get(riderId);
+            if (current == null || current <= 1) {
+                inFlightOffers.remove(riderId);
+            } else {
+                inFlightOffers.put(riderId, current - 1);
+            }
+        }
+    }
+
+    private record ScoredCandidate(RiderEntity rider, double distanceKm, double score, long pendingOffers) {}
+    private record SurgeSnapshot(double demandRatio, long capturedAtNanos) {}
 }

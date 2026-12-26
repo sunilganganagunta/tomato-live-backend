@@ -24,6 +24,16 @@ public interface DispatchJobRepository extends JpaRepository<DispatchJobEntity, 
     @Query("SELECT j FROM DispatchJobEntity j WHERE j.orderId = :orderId")
     Optional<DispatchJobEntity> findByOrderIdForUpdate(@Param("orderId") UUID orderId);
 
+    @Query("""
+            SELECT j FROM DispatchJobEntity j
+             WHERE j.status IN :statuses
+               AND (j.nextRetryAt IS NULL OR j.nextRetryAt <= :now)
+             ORDER BY j.updatedAt ASC
+            """)
+    List<DispatchJobEntity> findDueRetryJobs(@Param("statuses") List<DispatchJobStatus> statuses,
+                                             @Param("now") Instant now,
+                                             Pageable pageable);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
     @Query("""

@@ -14,7 +14,9 @@ logs/
 # Environment and secrets
 .env
 .env.*
+.env*
 !.env.example
+!.env*.example
 
 # IDE
 .idea/
@@ -30,3 +32,5 @@ Thumbs.db
 
 # IDE modernize tool scratch
 .github/modernize/
+
+.vercel

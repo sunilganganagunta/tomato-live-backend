@@ -15,6 +15,7 @@ import com.tomatolive.rider.dto.RiderDtos.RiderLocationUpdatedEvent;
 import com.tomatolive.rider.service.RiderGeoService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.geo.Point;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -161,7 +162,7 @@ public class LiveTrackingService {
         });
     }
 
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @EventListener
     public void onRiderLocationUpdated(RiderLocationUpdatedEvent event) {
         if (subscribers.isEmpty()) {
             return;

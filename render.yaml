@@ -1,69 +1,76 @@
-# Paid Render deployment proposal for Tomato Live.
-# Applying this file creates billable resources. Do not apply without explicit
-# user approval. See docs/DEPLOYMENT_GUIDE.md for pricing and limitations.
+# Render Blueprint for Tomato Live — Free Demo ($0/month target).
+# Provisioning creates Render Free resources in singapore with strict free-tier limits:
+# - Web Service (plan: free, 512 MB RAM, shared fractional CPU): sleeps after 15 min inactivity (~30-60s cold start),
+#   pausing dispatch workers & live SSE tracking until woken; shares 750 workspace instance hrs/mo.
+# - PostgreSQL 16 (plan: free, 256 MB RAM, 1 GB fixed SSD, 100 conns): EXPIRES 30 DAYS after creation (+14d grace), no auto backups.
+# - Key Value Valkey 8 (plan: free, 25 MB RAM, 50 conns, persistenceMode: off): in-memory only; restart clears cache.
+# See docs/DEPLOYMENT_GUIDE.md for optional Always-On Paid Topologies (~$23.30/mo budget or ~$61.30/mo separated Web + Worker).
 
-projects:
-  - name: tomato-live
-    environments:
-      - name: production
-        services:
-          - type: web
-            name: tomato-live-api
-            runtime: docker
-            plan: 1c-2g
-            region: singapore
-            healthCheckPath: /actuator/health
-            autoDeployTrigger: "off"
-            envVars:
-              - key: SPRING_PROFILES_ACTIVE
-                value: production
-              - key: EVAL_ACTORS_ENABLED
-                value: "false"
-              - key: CORS_ALLOWED_ORIGINS
-                value: "https://*.vercel.app"
-              - key: DISPATCH_WORKER_ENABLED
-                value: "true"
-              - key: PAYMENT_WEBHOOK_SECRET
-                generateValue: true
-              - key: JWT_SECRET
-                generateValue: true
-              - key: JAVA_OPTS
-                value: "-Xms256m -Xmx1024m -XX:+UseSerialGC"
-              - key: DB_POOL_MAX
-                value: "5"
-              - key: DB_POOL_MIN_IDLE
-                value: "1"
-              - key: DATABASE_URL
-                fromDatabase:
-                  name: tomato-live-postgres
-                  property: connectionString
-              - key: DATABASE_USERNAME
-                fromDatabase:
-                  name: tomato-live-postgres
-                  property: user
-              - key: DATABASE_PASSWORD
-                fromDatabase:
-                  name: tomato-live-postgres
-                  property: password
-              - key: REDIS_URL
-                fromService:
-                  name: tomato-live-redis
-                  type: keyvalue
-                  property: connectionString
+services:
+  - type: web
+    name: tomato-live-api
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /actuator/health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: production
+      - key: SERVER_ADDRESS
+        value: "0.0.0.0"
+      - key: EVAL_ACTORS_ENABLED
+        value: "false"
+      - key: DISPATCH_WORKER_ENABLED
+        value: "true"
+      - key: CORS_ALLOWED_ORIGINS
+        value: "https://tomato-live-black.vercel.app"
+      - key: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+        value: "true"
+      - key: PAYMENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JAVA_OPTS
+        value: "-Xms128m -Xmx240m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC"
+      - key: DB_POOL_MAX
+        value: "8"
+      - key: DB_POOL_MIN_IDLE
+        value: "1"
+      - key: SCHEDULER_POOL_SIZE
+        value: "3"
+      - key: TOMCAT_MAX_THREADS
+        value: "50"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-live-postgres
+          property: connectionString
+      - key: DATABASE_USERNAME
+        fromDatabase:
+          name: tomato-live-postgres
+          property: user
+      - key: DATABASE_PASSWORD
+        fromDatabase:
+          name: tomato-live-postgres
+          property: password
+      - key: REDIS_URL
+        fromService:
+          name: tomato-live-redis
+          type: keyvalue
+          property: connectionString
 
-          - type: keyvalue
-            name: tomato-live-redis
-            plan: 256mb
-            region: singapore
-            maxmemoryPolicy: noeviction
-            persistenceMode: journal-snapshot
-            ipAllowList: []
+  - type: keyvalue
+    name: tomato-live-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction
+    persistenceMode: "off"
+    ipAllowList: []
 
-        databases:
-          - name: tomato-live-postgres
-            plan: 0.5c-1g
-            region: singapore
-            postgresMajorVersion: "16"
-            databaseName: tomatolive
-            diskSizeGB: 1
-            ipAllowList: []
+databases:
+  - name: tomato-live-postgres
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    databaseName: tomatolive
+    ipAllowList: []
