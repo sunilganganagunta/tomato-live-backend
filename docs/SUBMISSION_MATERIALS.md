@@ -1,6 +1,6 @@
 # Tomato Live — Resume & Hackathon Submission Materials
 
-> **Status (26 December 2026):** Local build, full automated test suites, production-profile Docker security/contract & probe checks, and `200/200` concurrent container benchmarks are verified and passing. **Public backend deployment (Render Free Demo `singapore` Blueprint — single Docker Web Service + Free PostgreSQL 16/PostGIS + Free Key Value Valkey 8) is pending account-owner approval.** The React SPA is deployed at `https://tomato-live-black.vercel.app`.
+> **Status (26 December 2026):** Local build, automated test suites (`38/38` Surefire, `4/4` Testcontainers, `5/5` frontend Vitest), Docker prod-contract checks, and `200/200` concurrent container benchmarks are verified and passing, **and the public stack is LIVE and verified**: Render Free Demo API at `https://tomato-live-api-g7vo.onrender.com` (`singapore`, `$0/month`: Docker `tomato-live-api` + Free PostgreSQL `16.16`/PostGIS + Free Key Value Valkey `8.1.13`) connected to the Vercel SPA at `https://tomato-live-black.vercel.app`.
 
 ---
 
@@ -19,20 +19,20 @@
 ## 2. Hackathon Submission Descriptions
 
 ### 100-Word Summary
-Tomato Live is a Java 25 / Spring Boot order dispatch and live tracking backend backed by PostgreSQL + PostGIS and Redis GEO + Streams. It enforces idempotent order creation, raw-body HMAC-SHA256 webhook verification with replay protection, strict state-machine transitions, and ACID concurrency safety using row locks and partial unique indexes. Background consumer-group workers dispatch ready orders via expiring 30-second rider offers while live SSE streams push order status, coordinates, and dynamic ETAs. Verified locally with 38 unit/MVC tests, 4 real PostGIS/Redis Testcontainers integration tests, 5 frontend tests, and 200/200 concurrent container benchmarks; public Render backend deployment is pending final approval.
+Tomato Live is a Java 25 / Spring Boot order dispatch and live tracking backend backed by PostgreSQL + PostGIS and Redis GEO + Streams. It enforces idempotent order creation, raw-body HMAC-SHA256 webhook verification with replay protection, strict state-machine transitions, and ACID concurrency safety using row locks and partial unique indexes. Background consumer-group workers dispatch ready orders via expiring 30-second rider offers while live SSE streams push order status, coordinates, and dynamic ETAs. Verified locally with 38 unit/MVC tests, 4 Testcontainers ITs, 5 frontend tests, and 200/200 benchmarks, and deployed live on Render Free Demo (`https://tomato-live-api-g7vo.onrender.com`) + Vercel (`https://tomato-live-black.vercel.app`).
 
 ### 250-Word Explanation
 **Problem Statement:** Real-time food delivery backends fail when concurrent `READY` orders trigger double-assignment races, high-frequency rider pings saturate PostgreSQL `COMMIT` throughput, or support bots hallucinate order states.
 **Innovation & Technical Implementation:** Tomato Live pairs Redis (GEO for nearest-rider discovery and Streams consumer groups for async dispatch) with PostgreSQL + PostGIS as the authoritative ACID store. Marking an order `READY` persists an outbox job and publishes `AFTER_COMMIT` to Redis Streams. `DispatchStreamWorker` consumes batches concurrently while `DispatchEngineService` ranks riders by distance, pending-offer fan-out, batch compatibility, and surge demand ratios with transaction-synchronized slot guards. `OfferManagementService` serializes acceptance and `OfferTimeoutWorker` expiry with `FOR UPDATE` locks and unique active assignment indexes. Rider pings update Redis GEO, 90s online keys, and live SSE subscribers immediately while throttling redundant PostgreSQL writes; `RiderOfflineSweepJob` removes silent riders after 60s. Customers track orders via `fetch`-backed SSE (`order_status`, `rider_location`, `eta_update`) and query `/api/support/ask` backed by 6 authorized tools and deterministic delay classification.
-**Validation & Deployment Status:** Verified `38/38` Surefire tests, `4/4` Testcontainers PostGIS/Redis ITs, `5/5` frontend Vitest + Vite build, 8 production-profile Docker contract/security checks & strategy probe checks, and **`200/200` orders assigned & delivered** under `100` moving riders (`G1GC`, Avg `27.99 s`, P95 `36.55 s`, `0` duplicates/violations/Hikari timeouts). Frontend is deployed on Vercel (`https://tomato-live-black.vercel.app`); Render Free Demo (`render.yaml`, `singapore`) deployment is pending account-owner approval.
+**Validation & Deployment Status:** Verified `38/38` Surefire tests, `4/4` Testcontainers PostGIS/Redis ITs, `5/5` frontend Vitest + Vite build, 8 production-profile Docker contract/security checks & strategy probe checks, and **`200/200` orders assigned & delivered** under `100` moving riders (`G1GC`, Avg `27.99 s`, P95 `36.55 s`, `0` duplicates/violations/Hikari timeouts). Deployed live on Vercel (`https://tomato-live-black.vercel.app`) wired to Render Free Demo (`https://tomato-live-api-g7vo.onrender.com`, PostgreSQL `16.16` + PostGIS & Valkey `8.1.13`, `singapore`) with live health probes, CORS, auth, 10x concurrent idempotent orders, Redis GEO, grounded AI support, and HTTPS SSE verified.
 
 ---
 
 ## 3. Final Submission Checklist
 
-- [x] **GitHub URL:** https://github.com/sunilganganagunta/tomato-live-backend *(latest local optimization & doc edits awaiting commit/push approval)*
-- [x] **Frontend URL:** https://tomato-live-black.vercel.app *(awaiting `VITE_API_BASE_URL` once backend deploys)*
-- [ ] **Live Backend URL:** Pending Render Free Demo (`singapore`) Blueprint approval (`render.yaml`)
+- [x] **GitHub URL:** https://github.com/sunilganganagunta/tomato-live-backend (`main` commit `94a5757`)
+- [x] **Frontend URL:** https://tomato-live-black.vercel.app (`VITE_API_BASE_URL=https://tomato-live-api-g7vo.onrender.com`)
+- [x] **Live Backend URL:** https://tomato-live-api-g7vo.onrender.com (Render Free Demo `singapore`; Swagger `/docs`, OpenAPI `/v3/api-docs`, Health `/actuator/health`)
 - [x] **README & Architecture:** [README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [API_DOCUMENTATION.md](API_DOCUMENTATION.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md), [DISPATCH_ALGORITHM.md](DISPATCH_ALGORITHM.md)
 - [x] **Deployment & Test Reports:** [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md), [TESTING_REPORT.md](TESTING_REPORT.md), [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
 - [x] **Walkthrough & Interview Prep:** [WALKTHROUGH.md](WALKTHROUGH.md) (with Telugu glossary), [INTERVIEW_QUESTIONS.md](INTERVIEW_QUESTIONS.md), [PRESENTATION.md](PRESENTATION.md)

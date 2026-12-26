@@ -1,10 +1,11 @@
 # Tomato Live - Render Deployment Plan & Guide
 
-## Status and approval boundary (26 December 2026)
+## Status and Deployed Topology (26 December 2026)
 
-- **Vercel Frontend:** Deployed at `https://tomato-live-black.vercel.app` (`VITE_API_BASE_URL` unset until the backend URL exists).
-- **Local Verification:** Complete (`38/38` Surefire tests, `4/4` Testcontainers PostGIS `16.4` / Redis `7.4` ITs, `5/5` frontend Vitest + Vite build, 8 production-profile Docker contract checks, Actuator health/readiness probes, `512 MB` Free Demo combined Web+Worker verification, and `200/200` `G1GC` & `SerialGC` `2.0 vCPU` container benchmarks).
-- **Public Backend Status:** **PENDING ACCOUNT-OWNER APPROVAL.** No Render services, databases, Key Value instances, or billing details have been created. *(Historical note: prior GCP Cloud Run / Supabase / Aiven preparation was superseded by switching to Render Free Demo.)*
+- **Vercel Frontend (Live):** `https://tomato-live-black.vercel.app` (`VITE_API_BASE_URL=https://tomato-live-api-g7vo.onrender.com`, Production Config)
+- **Render Backend (Live Free Demo):** `https://tomato-live-api-g7vo.onrender.com` (Blueprint `exs-dcnuluec6qcc73eiep90`, service `tomato-live-api`, commit `94a5757`, `$0/month` `singapore`)
+- **Live Probes & Docs:** `https://tomato-live-api-g7vo.onrender.com/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness`, `/docs`, `/v3/api-docs` (all verified HTTP `200`).
+- **Verification Status:** Complete locally (`38/38` Surefire, `4/4` Testcontainers, `5/5` Vitest + Vite build, `8/8` Docker prod contract checks, `512 MB` Free Demo E2E, `200/200` `G1GC` & `SerialGC` benchmarks) and verified live on Render + Vercel across health probes, OpenAPI/Swagger, CORS isolation, `/api/eval/actors` (`403`) & `ADMIN` signup (`403`) blocks, 10x concurrent idempotent orders (`10x201`), unpaid gate (`409`), forged/stale HMAC rejection (`401`), Redis GEO pings, grounded AI support (`deterministic_grounded`), live HTTPS SSE streaming, and real browser customer/restaurant/rider UI flows. Live signed-payment acceptance (`POST /api/payments/webhook` -> `ACCEPTED -> READY -> DELIVERED`) requires the private Render-generated `PAYMENT_WEBHOOK_SECRET`.
 
 ---
 
@@ -59,15 +60,12 @@ Verified against Render's official documentation ([Deploy for Free](https://rend
 
 ---
 
-## Step-by-Step Render Free Demo Deployment (After Explicit Approval)
+## Live Render Free Demo Execution Notes (26 December 2026)
 
-1. Approve committing and pushing the reviewed workspace changes to GitHub `main` (`https://github.com/sunilganganagunta/tomato-live-backend`) so Render reads the updated `render.yaml` and `META-INF/spring.factories`.
-2. In the Render Dashboard (**New -> Blueprint**), connect `https://github.com/sunilganganagunta/tomato-live-backend` (`main`, `autoDeployTrigger: "off"`) using a Free/Hobby workspace (`$0/mo`; confirm no paid instance is selected).
-3. Monitor `tomato-live-postgres` (Free PG 16) and `tomato-live-redis` (Free Key Value, Valkey 8) creation in `singapore`, then verify `tomato-live-api` (Free Docker Web) builds `Dockerfile`, runs Flyway `V1` (`CREATE EXTENSION IF NOT EXISTS postgis;`) + `V2`, initializes Redis Stream group `dispatch-workers`, and passes `/actuator/health` (`200 {"status":"UP"}`).
-4. Run public verification (`verify_public_cloud.sh` with `BASE_URL=https://tomato-live-api.onrender.com`, verifying health, `/docs`, `/v3/api-docs`, `/api/eval/actors` disabled `403`, `/api/auth/register` + `/api/auth/login`, idempotent orders, invalid HMAC rejection, and Vercel CORS).
-5. Connect the Vercel frontend (`frontend/`):
-   ```powershell
-   vercel env add VITE_API_BASE_URL production   # set to https://tomato-live-api.onrender.com (no trailing slash)
-   vercel --prod
+1. Blueprint deployed from GitHub `main` (`https://github.com/sunilganganagunta/tomato-live-backend`, commit `94a5757`, `autoDeployTrigger: "off"`).
+2. Provisioned `tomato-live-postgres` (PostgreSQL `16.16`, `singapore`, Free), `tomato-live-redis` (Valkey `8.1.13`, `singapore`, Free, `persistenceMode: off`), and `tomato-live-api` (`Free`, `Docker`, `512 MB` RAM limit, `0.15 CPU` limit). Initial Maven Docker build + deploy finished in `7m 57s`; Spring Boot cold startup completed in `203.005 s` after Flyway `V1` (`CREATE EXTENSION IF NOT EXISTS postgis;`) + `V2` (`5.733 s`) and `DispatchStreamWorker` consumer group initialization (`dispatch-workers` on `tomatolive:dispatch:orders`), with `0` `OutOfMemoryError`, `0` restarts, `0` Hikari timeouts, and `0` unhandled `500` errors.
+3. Vercel Production (`tomato-live`) configured with `VITE_API_BASE_URL=https://tomato-live-api-g7vo.onrender.com` and redeployed to `https://tomato-live-black.vercel.app`.
+4. To execute the full signed-payment-through-delivery smoke test against Render without exposing secrets in Git/chat, set `PAYMENT_WEBHOOK_SECRET` privately from your Render Dashboard in an isolated local shell and run:
+   ```bash
+   BASE_URL=https://tomato-live-api-g7vo.onrender.com bash verify_public_cloud.sh
    ```
-6. Verify `https://tomato-live-black.vercel.app` end-to-end over HTTPS (first request after 15+ min idle takes ~30–60 s while Render Free Web wakes up).

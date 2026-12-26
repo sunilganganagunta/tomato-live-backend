@@ -1,8 +1,8 @@
 # Tomato Live - 20-Minute Technical Walkthrough
 
-This walkthrough is grounded in the inspected source, verified Maven/Testcontainers suites, and isolated Docker production-profile benchmarks (`26 December 2026`). Public backend deployment via the [render.yaml](../render.yaml) Free Demo (`singapore`) is still **pending account-owner approval**, so do not claim a public backend URL is live until deployed and verified. Adjust the script to describe your own contribution honestly: say "the project implements" for code you did not personally write.
+This walkthrough is grounded in the inspected source, verified Maven/Testcontainers suites, isolated Docker benchmarks (`26 December 2026`), and live deployment on **Render Free Demo** (`https://tomato-live-api-g7vo.onrender.com`, `singapore`) + **Vercel** (`https://tomato-live-black.vercel.app`). Section budgets match a crisp **20-minute agenda** (`2 + 3 + 4 + 4 + 3 + 2 + 2 min`). Adjust phrasing honestly to describe code you personally wrote vs AI-assisted modules.
 
-## 0:00-1:00 - Introduction and problem
+## 0:00-2:00 (2 min) - Problem statement
 
 ### Simple explanation
 
@@ -24,14 +24,14 @@ Tomato Live is a food-delivery backend project. The main challenge is coordinati
 
 ### Demo
 
-Show the architecture diagram and `https://tomato-live-black.vercel.app` (noting the backend API URL is pending Render approval, so run demos against the verified local Docker stack).
+Show the architecture diagram, live frontend `https://tomato-live-black.vercel.app`, and live backend `https://tomato-live-api-g7vo.onrender.com`.
 
 ### Likely question
 
 **Why a modular monolith?**
 It keeps deployment and transactions simpler for a student-scale project while preserving package boundaries. A later split should be based on measured scaling or ownership needs, not assumed in advance.
 
-## 1:00-4:00 - Architecture and technology stack
+## 2:00-5:00 (3 min) - Architecture and technology stack
 
 ### Simple explanation
 
@@ -55,18 +55,18 @@ The flow is HTTP controller -> service -> repository. Spring Security authentica
 
 ### Demo
 
-Open local `http://localhost:8080/docs` and `http://localhost:8080/v3/api-docs` on the running Docker stack (public Render `/docs` is pending deployment approval).
+Open live `https://tomato-live-api-g7vo.onrender.com/docs`, `https://tomato-live-api-g7vo.onrender.com/v3/api-docs`, and `/actuator/health` (note Free-tier cold wake-up after 15 min idle).
 
 ### Likely question
 
 **What if Redis is down just after the order is ready?**
 The order and dispatch job are committed to PostgreSQL first (`dispatch_jobs` row with status `QUEUED`). Even if Redis is temporarily down or misses an event, `DispatchStreamWorker.recoverAndRetryJobs` polls due `QUEUED`/`EXHAUSTED` jobs in short per-order transactions, while `reclaimPendingRedisMessages` claims un-ACKed PEL messages older than 15 seconds. Both Redis Streams consumer groups (`DispatchStreamRedisIT`) and DB recovery paths are verified.
 
-## 4:00-7:00 - Authentication and order creation
+## 5:00-9:00 (4 min) - Backend, database, and order/payment integrity
 
 ### Simple explanation
 
-JWT authentication identifies the caller and its role. Order creation then checks the caller is a customer and uses an idempotency key so a retry does not create a duplicate order.
+JWT authentication identifies the caller and its role, idempotency keys stop duplicate orders, webhook HMAC checks guard payments, and PostgreSQL state transitions prevent skipping paid preconditions.
 
 ### Technical explanation and method walkthrough
 
@@ -101,7 +101,7 @@ Show the auth routes and order creation code or run a local test flow. Repeat th
 **Why keep both JWT role checks and resource-ownership checks?**
 A valid token proves identity and role, but does not prove that the caller owns a particular order.
 
-## 7:00-9:00 - Payment verification and order state machine
+### Payment verification and order state machine (included in backend/DB block)
 
 ### Simple explanation
 
@@ -133,7 +133,7 @@ In tests, show an invalid signature, an expired timestamp, a valid local test ev
 
 If even whitespace or another byte changes after signing, the signature no longer matches; parsing and re-serializing JSON before checking could hide such changes.
 
-## 9:00-13:00 - Asynchronous dispatch and rider assignment
+## 9:00-13:00 (4 min) - Async dispatch and rider matching
 
 ### Simple explanation
 
@@ -174,7 +174,7 @@ It is a fast index for frequently changing current positions. The durable rider/
 **What does `FOR UPDATE` mean?**
 The database temporarily locks a selected row so competing transactions wait before changing the same business state.
 
-## 13:00-15:00 - Redis location tracking and SSE
+## 13:00-16:00 (3 min) - Live tracking and ETA
 
 ### Simple explanation
 
@@ -205,11 +205,11 @@ For browser EventSource, authenticate with `POST /api/orders/{id}/track-session`
 **What is a limitation of the current SSE design?**
 Subscribers are in one JVM's memory and there is no periodic heartbeat. Multiple API instances would need event fan-out and proxy behavior tests.
 
-## 15:00-17:00 - AI support and customer privacy
+## 16:00-18:00 (2 min) - Security, grounded AI support, and reliability
 
 ### Simple explanation
 
-The support feature first asks the backend for the user's real order details. If no AI key is configured, a rule-based answer still works. If an LLM is used, it receives the grounded data to help phrase the response.
+The support feature calls authorized backend tools for the caller's real order details, keeps a deterministic fallback when no LLM key is configured, and production validators block default secrets or `/api/eval/actors` exposure.
 
 ### Technical explanation
 
@@ -235,50 +235,34 @@ Ask about a local test order. Point out the `source`, `llm_used`, status, and ET
 **How do you reduce hallucinations?**
 Use authorized backend tools for facts, keep structured values authoritative, and provide deterministic fallback behavior when the model is absent.
 
-## 17:00-19:00 - Testing, evidence, and performance results
+## 18:00-20:00 (2 min) - Live demo, testing summary, and conclusion
 
-### Simple explanation
+### Testing & live verification evidence
 
-We verified **38 unit/MVC tests**, **4 real PostgreSQL/PostGIS & Redis Testcontainers integration tests**, **5 frontend Vitest + Vite build checks**, **8 production-profile Docker contract checks** (HMAC, SSE, offer expiry, offline sweep, AI support) + Actuator probe checks, and a full **200-order / 100-moving-rider concurrent benchmark** with zero duplicates and zero errors.
-
-### Technical explanation
-
-- **Surefire (`mvn -B clean test package`)**: **38/38 passed** (0 failures, 0 errors, 0 skipped), including 3 `DispatchEngineServicePruningTest` regression tests, `CloudServiceUrlsTest` `spring.factories` verification, and `RiderOfflineSweepJobTest`.
+- **Surefire (`mvn -B clean test package`)**: **38/38 passed** (0 failures, 0 errors, 0 skipped), including `DispatchEngineServicePruningTest`, `CloudServiceUrlsTest`, and `RiderOfflineSweepJobTest`.
 - **Testcontainers Failsafe (`mvn -B -Pintegration-test verify`)**: **4/4 passed** against real disposable `postgis/postgis:16-3.4-alpine` and `redis:7.4-alpine` (`CancelVsAcceptPostgresIT`, `PostgresPostgisIT`, `RiderGeoRedisIT`, `DispatchStreamRedisIT`).
 - **200-Order / 100-Rider Primary Benchmark (`2.0 vCPU / 1 GiB`, `DB_POOL_MAX=15`, `G1GC`)**: **`200/200` assigned & delivered**, `0` pending, `0` failed, `0` conflicts, **`0` duplicate assignments**, **`0` capacity violations**, `0` Hikari timeouts, `0` errors, Redis `lag=0`/`pending=0`; Avg **`27.99 s`**, P95 **`36.55 s`**, RSS `521–575.6 MiB`. (With `SerialGC` at `DB_POOL_MAX=12`: `200/200` assigned, Avg `29.33 s`, lower RSS `447.4–479.4 MiB`.)
+- **Live Render (`https://tomato-live-api-g7vo.onrender.com`) + Vercel (`https://tomato-live-black.vercel.app`)**: Verified health/readiness (`200`), Swagger/OpenAPI (`200`), Vercel CORS, `403` on `/api/eval/actors` and `ADMIN` signup, 10x concurrent idempotent orders (`10x201 -> 1 order`), unpaid gate (`409`), forged/stale HMAC rejection (`401`), Redis GEO pings, `deterministic_grounded` AI support, HTTPS SSE (`PLACED -> CANCELLED`), and responsive mobile UI (`390x844`). *(Note Render Free limitations: 15-min idle sleep pausing workers, 30-day DB expiry, volatile `persistenceMode: off` cache, and live signed-webhook execution requiring private Render `PAYMENT_WEBHOOK_SECRET`.)*
 
 ### Source and evidence files
 
 - [TESTING_REPORT.md](TESTING_REPORT.md)
 - [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+- [render.yaml](../render.yaml)
 - [Dockerfile](../Dockerfile)
-- [docker-compose.yml](../docker-compose.yml)
 - [DispatchRaceIntegrationTest.java](../src/test/java/com/tomatolive/DispatchRaceIntegrationTest.java)
 
 ### Speaking script
 
-> "Beyond 38 unit and MVC tests and 4 Testcontainers PostGIS/Redis integration tests, we benchmarked the containerized production image under 200 concurrent orders and 100 moving riders. By caching `JwtParser`, removing per-poll blocking Redis sockets, offloading Redis GEO out of Postgres transactions, and introducing 3-thread batch dispatch with an in-flight rider slot guard, the `2.0 vCPU` `G1GC` container completed 200/200 deliveries with zero errors, zero Hikari timeouts, and zero duplicate assignments. Public Render deployment is pending approval."
+> "Tomato Live combines Spring Security, transactional PostgreSQL/PostGIS state, Redis GEO and Streams, live SSE tracking, and tool-grounded support with verified `200/200` local concurrent dispatch safety and a live `$0/month` Render + Vercel deployment (`https://tomato-live-black.vercel.app` connected to `https://tomato-live-api-g7vo.onrender.com`)."
 
-### Likely question
+### Likely evaluator questions
 
-**What remaining cloud verification is needed?**
-Approve Git push + the Render Free Demo Blueprint ([render.yaml](../render.yaml), `singapore`: single unified Free Web with `DISPATCH_WORKER_ENABLED=true`, Free Postgres 16 + PostGIS, and Free Valkey 8 Key Value with `persistenceMode: off`), noting the 15-min Web spin-down, 30-day Postgres expiration, and volatile cache caveats (with paid continuous options documented in [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)), then wire `VITE_API_BASE_URL` on Vercel (`https://tomato-live-black.vercel.app`).
+**1. Why isn't Free Render load-tested for 50,000 orders/day?**
+Render Free uses `512 MB` RAM and `0.15` shared CPU with 15-min idle sleep, 30-day PostgreSQL expiry, and volatile 25 MB Valkey. It validates correctness and live cloud integration for `$0/month`, whereas high-volume traffic requires always-on multi-vCPU instances (`~$23.30–$61.30/mo` documented in [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)).
 
-## 19:00-20:00 - Conclusion
-
-### Speaking script
-
-> "Tomato Live combines Spring Security, transactional PostgreSQL/PostGIS state, Redis GEO and Streams, live SSE tracking, and tool-grounded support with verified `200/200` concurrent dispatch safety. Our frontend is live on Vercel, and once our Render Free Demo Web Service, Free Postgres + PostGIS, and Free Valkey 8 Key Value Blueprint is approved and wired, the full public stack is ready for demonstration."
-
-### What to show
-
-Close with the architecture diagram, the `200/200` `G1GC` benchmark table, and `https://tomato-live-black.vercel.app`. State clearly that the GitHub repo is public (`https://github.com/sunilganganagunta/tomato-live-backend`), latest local optimizations await final commit/push approval, and public backend deployment is pending.
-
-### Likely question
-
-**Which part should be improved next?**
-
-Verify Flyway migrations, Valkey 8 GEO/Streams commands, and cross-origin HTTPS SSE end-to-end against Render (`singapore`) once approved, and consider Redis Pub/Sub SSE fan-out if scaling horizontally beyond one Web instance.
+**2. Which part should be improved next?**
+Add Redis Pub/Sub SSE fan-out and distributed rate limits for horizontal multi-instance scaling beyond one API container, plus an optional test-checkout toggle only in isolated non-production evaluation environments.
 
 ## Beginner Telugu glossary
 

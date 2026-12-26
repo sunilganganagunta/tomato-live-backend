@@ -2,7 +2,7 @@
 
 An AI-assisted food delivery dispatch and live tracking backend built as a **modular monolith** with **Java 25**, **Spring Boot 3.5**, **PostgreSQL + PostGIS**, **Redis GEO + Redis Streams**, **Server-Sent Events (SSE)**, and tool-grounded customer support.
 
-> **Verification & deployment status (26 December 2026):** Local verification is complete on the latest codebase (`38/38` Surefire tests, `4/4` Testcontainers PostGIS/Redis ITs, `5/5` frontend Vitest tests + Vite production build, production-profile Docker contract/security & probe checks, and **`200/200` assigned / `0` pending / `0` duplicates** on isolated `2.0 vCPU` `G1GC` & `SerialGC` benchmarks). **Public backend deployment is still pending** (target: **Render Free Demo** `$0/month` `singapore` Blueprint in [render.yaml](render.yaml) — single Docker Web Service + Free PostgreSQL 16/PostGIS + Free Key Value Valkey 8); the React SPA is deployed at `https://tomato-live-black.vercel.app` awaiting `VITE_API_BASE_URL` after backend deployment approval. See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
+> **Verification & deployment status (26 December 2026):** Both frontend and backend are **LIVE** and verified (`94a5757`): React SPA on Vercel (`https://tomato-live-black.vercel.app`) wired via `VITE_API_BASE_URL` to the **Render Free Demo** (`$0/month` `singapore` Blueprint in [render.yaml](render.yaml): `https://tomato-live-api-g7vo.onrender.com`, PostgreSQL `16.16` + PostGIS, Valkey `8.1.13`), alongside complete local verification (`38/38` Surefire tests, `4/4` Testcontainers ITs, `5/5` frontend Vitest + Vite build, `8/8` Docker prod-contract checks, and **`200/200` assigned / `0` pending / `0` duplicates** on isolated `2.0 vCPU` `G1GC` & `SerialGC` benchmarks). See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) and [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ---
 
@@ -241,16 +241,20 @@ java scripts/LoadSimulator.java --base-url http://localhost:8080 --stress --eval
 ![Actuator Health](docs/screenshots/03_health_endpoint.png)
 ![Historical stress-test screenshot, not current validation evidence](docs/screenshots/12_stress_test_results.png)
 
-### Public Deployment
+### Public Deployment (Live Render Free Demo + Vercel)
 
-The React SPA frontend is deployed on Vercel at `https://tomato-live-black.vercel.app` (`VITE_API_BASE_URL` unset until the backend URL is verified). **No public backend URL is live yet (`public backend deployment is pending`).**
+- **Live Frontend (Vercel Hobby, `$0/month`):** `https://tomato-live-black.vercel.app` (`VITE_API_BASE_URL=https://tomato-live-api-g7vo.onrender.com`)
+- **Live Backend API (Render Free Web Service, `$0/month`):** `https://tomato-live-api-g7vo.onrender.com`
+- **Live Swagger UI / OpenAPI / Health:** `https://tomato-live-api-g7vo.onrender.com/docs`, `https://tomato-live-api-g7vo.onrender.com/v3/api-docs`, `https://tomato-live-api-g7vo.onrender.com/actuator/health`
 
-Target cloud architecture ([render.yaml](render.yaml) Free Demo `$0/month`, awaiting explicit account-owner approval):
-- **Unified Backend API & Worker (`tomato-live-api`)**: Render Docker Web Service (`plan: free`, `singapore`, 512 MB RAM, fractional CPU, binds `0.0.0.0:$PORT`, `/actuator/health`, `EVAL_ACTORS_ENABLED=false`, `DISPATCH_WORKER_ENABLED=true`, `CORS_ALLOWED_ORIGINS=https://tomato-live-black.vercel.app`) running HTTP/SSE alongside `DispatchStreamWorker`, `OfferTimeoutWorker`, and `RiderOfflineSweepJob` in one JVM
-- **PostgreSQL + PostGIS (`tomato-live-postgres`)**: Render Managed PostgreSQL 16 (`plan: free`, `singapore`, 256 MB RAM, 1 GB fixed SSD, 100 conns, private `ipAllowList: []`, **expires 30 days after creation**)
-- **Redis GEO + Streams (`tomato-live-redis`)**: Render Key Value — Valkey 8 (`plan: free`, `singapore`, 25 MB RAM, 50 conns, `noeviction`, `persistenceMode: off`, private `ipAllowList: []`)
+Deployed Render Blueprint ([render.yaml](render.yaml), `singapore`, `$0/month` Free tier):
+- **Unified Backend API & Worker (`tomato-live-api`)**: Render Docker Web Service (`plan: free`, `singapore`, `512 MB` RAM limit, `0.15` CPU limit, binds `0.0.0.0:$PORT`, `/actuator/health`, `EVAL_ACTORS_ENABLED=false`, `DISPATCH_WORKER_ENABLED=true`, `CORS_ALLOWED_ORIGINS=https://tomato-live-black.vercel.app`) running HTTP/SSE alongside `DispatchStreamWorker`, `OfferTimeoutWorker`, and `RiderOfflineSweepJob` in one JVM
+- **PostgreSQL + PostGIS (`tomato-live-postgres`)**: Render Managed PostgreSQL `16.16` (`plan: free`, `singapore`, `256 MB` RAM, `1 GB` fixed SSD, `100` conns, private `ipAllowList: []`, **expires 30 days after creation**)
+- **Redis GEO + Streams (`tomato-live-redis`)**: Render Key Value — Valkey `8.1.13` (`plan: free`, `singapore`, `25 MB` RAM, `50` conns, `noeviction`, `persistenceMode: off`, private `ipAllowList: []`)
 
-See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for verified Free-tier behavior (15-minute idle spin-down pausing background workers and live tracking until woken, 30-day Postgres expiration, volatile in-memory Key Value with Postgres outbox/fallback recovery), optional Always-On Paid Topologies (`~$23.30–$61.30/mo`), and security controls. **Production deployments must keep `EVAL_ACTORS_ENABLED=false` and store CSPRNG-generated `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET` values in Render environment secrets**; `EVAL_ACTORS_ENABLED=true` and local test webhook keys are strictly for isolated local/Docker evaluation runs only.
+Live verification confirmed `API: UP`, Vercel CORS, `403` on `/api/eval/actors` and `ADMIN` signup, customer/restaurant/rider auth, menu + idempotent order (`201/201/409`, 10x concurrent idempotency race `10x201 -> 1 order`), `409 PAYMENT_REQUIRED`, `401` on missing/forged/stale webhook HMACs, rider Redis GEO location pings, grounded `deterministic_grounded` AI support, cross-origin live HTTPS SSE (`order_status`, `eta_update`, `CANCELLED`), and responsive mobile UI (`390x844`). Signed payment (`POST /api/payments/webhook`) and post-payment dispatch (`ACCEPTED -> READY -> DELIVERED`) were verified locally in Docker (`verify_prod_contract.sh` + `200/200` benchmarks); live Render uses a private Render-generated `PAYMENT_WEBHOOK_SECRET` requiring owner-held secret execution via `verify_public_cloud.sh`.
+
+See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) and [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) for Free-tier behavior (15-minute idle spin-down pausing background workers and closing SSE until woken, `~203 s` cold container boot, 30-day Postgres expiration, volatile in-memory Key Value with Postgres outbox/fallback recovery), optional Always-On Paid Topologies (`~$23.30–$61.30/mo`), and security controls. **Production deployments keep `EVAL_ACTORS_ENABLED=false` and store CSPRNG-generated `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET` values in Render environment secrets**; `EVAL_ACTORS_ENABLED=true` and local test webhook keys are strictly for isolated local/Docker evaluation runs only.
 
 ---
 
